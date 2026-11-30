@@ -75,15 +75,19 @@ def _scan_from_body(body: HumanBody, scan: ScanVolume | None) -> NDArray[np.floa
 def vessel_regions(names: Sequence[str]) -> dict[str, Any]:
     """The ``vessel_regions.yaml`` content for vessels whose region IDs are their positions in ``names``.
 
-    It is an i4h-physics-simulation vessel region sidecar (schema 1): ``branches`` maps each
-    region ID, as stored in ``centerline_regions.npy``, to its vessel, and ``young_modulus_kpa``
-    gives each vessel's default wall stiffness from ``vessels.vessel_stiffness``.
+    It is an i4h-physics-simulation vessel region sidecar (schema 1), the contract between the
+    twin, which sets the stiffness, and the simulation, which consumes it: ``branches`` maps each
+    region ID, as stored in ``centerline_regions.npy``, to its vessel, ``young_modulus_kpa``
+    gives each vessel's default wall stiffness from ``vessels.vessel_stiffness``, and
+    ``territory`` names each artery's territory (veins and pulmonary vessels have none).
     """
+    stiffness = {name: vessel_stiffness(name) for name in names}
     return {
         "schema_version": 1,
         "default": "unassigned",
         "branches": dict(enumerate(names)),
-        "young_modulus_kpa": {name: vessel_stiffness(name).young_modulus_kpa for name in names},
+        "young_modulus_kpa": {name: value.young_modulus_kpa for name, value in stiffness.items()},
+        "territory": {name: value.territory for name, value in stiffness.items() if value.territory},
     }
 
 

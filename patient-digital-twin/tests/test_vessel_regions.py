@@ -11,16 +11,21 @@ from patient_digital_twin.anatomy import CATALOG, Kind, canonical_name, is_vesse
 from patient_digital_twin.vessels import (
     ARTERY_DEFAULT,
     SOURCES,
+    TERRITORIES,
+    TERRITORY_STIFFNESS,
     VEIN_DEFAULT,
     VESSEL_STIFFNESS,
+    is_vein,
     vessel_stiffness,
 )
 
 
 def test_stiffness_table_names_are_catalog_vessels_with_sources():
-    for name, (modulus, source) in VESSEL_STIFFNESS.items():
+    for name, (modulus, source, territory) in VESSEL_STIFFNESS.items():
         assert is_vessel(name), name
         assert modulus > 0 and source in SOURCES
+        # Every systemic artery has a territory; veins and pulmonary vessels have none.
+        assert (territory in TERRITORIES) == (not is_vein(name) and "pulmonary" not in name), name
     assert CATALOG["femoral_artery_left"][0] == Kind.VESSEL
     assert canonical_name("Right Femoral Artery") == "femoral_artery_right"
     assert CATALOG["portal_vein_and_splenic_vein"][0] == Kind.GROUP  # Existing entries keep their kind.
@@ -33,6 +38,66 @@ def test_stiffness_defaults_and_fallbacks():
     assert vessel_stiffness("inferior_vena_cava").young_modulus_kpa == 23.0
     assert vessel_stiffness("splenic_artery") == ARTERY_DEFAULT
     assert vessel_stiffness("gonadal_vein_left") == VEIN_DEFAULT
+
+
+def test_territory_moduli_are_cited_and_ordered():
+    # The physics simulation's vascular_templates.yaml copies these four values.
+    assert set(TERRITORY_STIFFNESS) == set(TERRITORIES)
+    assert {t: v.young_modulus_kpa for t, v in TERRITORY_STIFFNESS.items()} == {
+        "aortic": 400.0, "peripheral": 800.0, "cerebral": 1600.0, "coronary": 1480.0}
+    assert {t: v.source for t, v in TERRITORY_STIFFNESS.items()} == {
+        "aortic": "wang_parker_2004", "peripheral": "wang_parker_2004",
+        "cerebral": "alastruey_2007", "coronary": "seo_2020"}
+    assert all(v.territory == t for t, v in TERRITORY_STIFFNESS.items())
+    modulus = {t: v.young_modulus_kpa for t, v in TERRITORY_STIFFNESS.items()}
+    # Elastic aorta < muscular medium arteries < coronary and intracranial arteries.
+    assert modulus["aortic"] < modulus["peripheral"] < min(modulus["coronary"], modulus["cerebral"])
+    assert "doi:10.1016/j.jbiomech.2006.07.008" in SOURCES["alastruey_2007"]
+    assert "doi:10.1002/cnm.3351" in SOURCES["seo_2020"] and "doi:10.1016/j.msec.2013.02.016" in SOURCES["seo_2020"]
+    # An artery takes its territory's modulus unless the source lists its own (internal iliac).
+    for name, value in VESSEL_STIFFNESS.items():
+        if value.territory and name not in ("internal_iliac_artery_left", "internal_iliac_artery_right"):
+            assert value == TERRITORY_STIFFNESS[value.territory], name
+    assert vessel_stiffness("internal_iliac_artery_left") == (1600.0, "wang_parker_2004", "peripheral")
+
+
+@pytest.mark.parametrize(
+    ("raw", "name"),
+    [
+        ("Basilar artery", "basilar_artery"),
+        ("Left middle cerebral artery", "middle_cerebral_artery_left"),
+        ("Right anterior cerebral artery", "anterior_cerebral_artery_right"),
+        ("Left posterior cerebral artery", "posterior_cerebral_artery_left"),
+        ("Anterior communicating artery", "anterior_communicating_artery"),
+        ("Right posterior communicating artery", "posterior_communicating_artery_right"),
+    ],
+)
+def test_intracranial_arteries_are_cerebral(raw, name):
+    assert canonical_name(raw) == name and is_vessel(name)
+    assert vessel_stiffness(name) == (1600.0, "alastruey_2007", "cerebral")
+
+
+@pytest.mark.parametrize(
+    ("raw", "name"),
+    [
+        ("coronary_arteries", "coronary_arteries"),  # TotalSegmentator's single coronary label
+        ("Left coronary artery", "coronary_artery_left"),
+        ("Left main coronary artery", "main_coronary_artery_left"),
+        ("Left anterior descending artery", "anterior_descending_artery_left"),
+        ("Left circumflex artery", "circumflex_artery_left"),
+        ("Right coronary artery", "coronary_artery_right"),
+    ],
+)
+def test_coronary_arteries_are_coronary(raw, name):
+    assert canonical_name(raw) == name and is_vessel(name)
+    assert vessel_stiffness(name) == (1480.0, "seo_2020", "coronary")
+
+
+def test_cervical_carotid_and_vertebral_stay_medium_arteries():
+    # Wang & Parker give the cervical internal carotid and vertebral 0.8 MPa; only intracranial segments are 1.6 MPa.
+    for name in ("internal_carotid_artery_left", "vertebral_artery_right", "femoral_artery_left"):
+        assert vessel_stiffness(name) == TERRITORY_STIFFNESS["peripheral"]
+    assert vessel_stiffness("aorta") == vessel_stiffness("iliac_artery_right") == TERRITORY_STIFFNESS["aortic"]
 
 
 def test_new_model_vessel_labels_are_imported():
@@ -96,8 +161,22 @@ def test_bundle_labels_each_centerline_edge_with_its_vessel(tmp_path):
         "default": "unassigned",
         "branches": {0: "aorta", 1: "iliac_artery_right", 2: "iliac_artery_left"},
         "young_modulus_kpa": {"aorta": 400.0, "iliac_artery_right": 400.0, "iliac_artery_left": 400.0},
+        "territory": {"aorta": "aortic", "iliac_artery_right": "aortic", "iliac_artery_left": "aortic"},
     }
     assert "wang_parker_2004" in (folder / "vessel_regions.yaml").read_text()
+
+
+def test_sidecar_content_for_coronary_and_cerebral_vessels():
+    from patient_digital_twin.export import vessel_regions
+
+    names = ["aorta", "coronary_artery_right", "anterior_descending_artery_left", "basilar_artery", "pulmonary_artery"]
+    sidecar = vessel_regions(names)
+    assert sidecar["young_modulus_kpa"] == {
+        "aorta": 400.0, "coronary_artery_right": 1480.0, "anterior_descending_artery_left": 1480.0,
+        "basilar_artery": 1600.0, "pulmonary_artery": 260.0}
+    assert sidecar["territory"] == {
+        "aorta": "aortic", "coronary_artery_right": "coronary", "anterior_descending_artery_left": "coronary",
+        "basilar_artery": "cerebral"}
 
 
 def test_overlapping_voxels_go_to_the_first_listed_vessel(tmp_path):
@@ -123,6 +202,7 @@ def test_write_artifacts_accepts_a_label_volume(tmp_path):
     np.testing.assert_array_equal(regions, (first[:, 2] >= 15).astype(np.int32))
     sidecar = yaml.safe_load((folder / "vessel_regions.yaml").read_text())
     assert sidecar["young_modulus_kpa"] == {"aorta": 400.0, "inferior_vena_cava": 23.0}
+    assert sidecar["territory"] == {"aorta": "aortic"}  # Veins have no territory.
 
     binary = write_artifacts(ct, tmp_path / "binary", vessel_mask=labels > 0)
     assert not (binary / "centerline_regions.npy").exists() and not (binary / "vessel_regions.yaml").exists()
