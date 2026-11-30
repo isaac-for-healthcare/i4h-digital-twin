@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import sys
+
 import nibabel as nib
 import numpy as np
 import pytest
@@ -81,6 +83,7 @@ def test_nvsegment_to_real_usd(monkeypatch, tmp_path, modality):
 
     def segment(self, *, names):
         assert names == ("liver",)
+        assert self.python_executable == sys.executable
         return segmentation_anatomy(
             nib.Nifti1Image(np.ones(image.shape, np.uint8), image.affine),
             {1: "liver"},
@@ -101,14 +104,10 @@ def test_nvsegment_to_real_usd(monkeypatch, tmp_path, modality):
     assert bool(stage.GetPrimAtPath("/HumanBody/Imaging/CT")) == (modality == "CT")
 
 
-@pytest.mark.parametrize("stored", [False, True])
-def test_bundle_centerline_uses_ct_grid_and_preserves_structure_graph(
-    monkeypatch, tmp_path, stored
-):
+def test_bundle_centerline_uses_ct_grid_and_stores_structure_graph(monkeypatch, tmp_path):
     pytest.importorskip("pxr")
     pytest.importorskip("vtk")
     import yaml
-    from patient_digital_twin import HumanBody
 
     shape = (25, 25, 41)
     x, y, z = np.indices(shape)
@@ -121,9 +120,6 @@ def test_bundle_centerline_uses_ct_grid_and_preserves_structure_graph(
     anatomy = segmentation_anatomy(
         nib.Nifti1Image(mask, image.affine), {1: "aorta"}, names=["aorta"]
     )
-    if stored:
-        HumanBody(anatomy).extract_topology(spacing_m=0.0015)
-    previous = anatomy.structures["aorta"].centerline
     monkeypatch.setattr(
         main.NVSegmentImporter, "to_anatomy_collection", lambda self, **kw: anatomy
     )
@@ -154,8 +150,6 @@ def test_bundle_centerline_uses_ct_grid_and_preserves_structure_graph(
     for relative in manifest["artifacts"].values():
         assert (path.parent / relative).is_file()
     graph = anatomy.structures["aorta"].centerline
-    if stored:
-        assert graph is previous
     assert len(graph.points) > 2
     points = np.load(path.parent / "centerline_points.npy")
     np.testing.assert_allclose(points[:, :2], 12.0, atol=2)
@@ -211,3 +205,24 @@ def test_cli_reports_an_unreadable_input_image_in_one_line(tmp_path, capsys):
     assert "Git LFS" in err
     assert err.count("\n") == 1
     assert not (tmp_path / "out").exists()
+
+
+def test_all_classes_imports_detected_structures(monkeypatch, tmp_path):
+    image = nib.Nifti1Image(np.ones((9, 9, 9), np.uint8), np.eye(4))
+    ct = tmp_path / 'ct.nii.gz'
+    nib.save(image, ct)
+
+    def segment(self, *, names):
+        assert names is None
+        return segmentation_anatomy(image, {1: 'aorta', 2: 'colon'})
+
+    class CaptureWorkflow:
+        def run(self, body, output, **kwargs):
+            assert set(body.anatomy.structures) == {'aorta'}
+            assert kwargs['vessel_names'] == ()
+            return output
+
+    monkeypatch.setattr(main.NVSegmentImporter, 'to_anatomy_collection', segment)
+    output = main.run_pipeline(source='nvsegment', input=ct, classes=['all'],
+                               format='bundle', output=tmp_path / 'all', workflow=CaptureWorkflow())
+    assert output == tmp_path / 'all'

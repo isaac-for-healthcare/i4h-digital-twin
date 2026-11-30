@@ -52,6 +52,7 @@ from .quality import (
 from .vessels import SOURCES, circulation, vessel_stiffness
 
 if TYPE_CHECKING:
+    from .anatomy import MeshGeometry
     from .body import HumanBody
     from .scan_volume import ScanVolume
 
@@ -70,6 +71,66 @@ def _scan_from_body(body: HumanBody, scan: ScanVolume | None) -> NDArray[np.floa
         return np.eye(4)
     flip = np.diag([-1.0, -1.0, 1.0, 1.0]) if scan is not None and scan.frame == "LPS" else np.eye(4)
     return flip @ registration
+
+
+def copy_texture(source: Path, folder: Path) -> str:
+    """Store an image under ``folder/textures`` named by its content hash; return its relative path.
+
+    An image already stored there is not copied again, so a texture keeps one file and one name.
+    """
+    data = source.read_bytes()
+    relative = Path("textures") / (hashlib.sha256(data).hexdigest() + source.suffix.lower())
+    target = folder / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        target.write_bytes(data)
+    return relative.as_posix()
+
+
+def _surface_material(prim: Any, geometry: MeshGeometry, output: Path) -> None:
+    """Bind a textured mesh's maps through one UV per triangle corner (faceVarying ``st``).
+
+    The image files are copied beside the USD under content-addressed names.
+    """
+    from pxr import Gf, Sdf, UsdGeom, UsdShade, Vt
+
+    if geometry.material is None:
+        return
+    assert geometry.faces is not None
+    uv = np.asarray(geometry.uv, dtype=np.float32)
+    if uv.shape != (len(geometry.faces), 3, 2) or not np.isfinite(uv).all():
+        raise ValueError(f"{prim.GetName()}: textured meshes require finite UVs for each triangle corner (F, 3, 2)")
+    material = geometry.material
+    if not np.isfinite(material.roughness) or not 0 <= material.roughness <= 1:
+        raise ValueError("Material roughness must be in [0, 1]")
+    UsdGeom.PrimvarsAPI(prim).CreatePrimvar(
+        "st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying
+    ).Set(Vt.Vec2fArray.FromNumpy(uv.reshape(-1, 2)))
+    bound, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+    stage, root = prim.GetStage(), bound.GetPath()
+    shader = UsdShade.Shader.Get(stage, root.AppendChild("Surface"))
+    shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+    reader = UsdShade.Shader.Define(stage, root.AppendChild("UV"))
+    reader.CreateIdAttr("UsdPrimvarReader_float2")
+    reader.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("st")
+    reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+    for name, source, color_space, channel, kind in (
+        ("diffuseColor", material.base_color, "sRGB", "rgb", Sdf.ValueTypeNames.Color3f),
+        ("roughness", material.roughness_map, "raw", "r", Sdf.ValueTypeNames.Float),
+    ):
+        relative = copy_texture(Path(source).resolve(), output.parent)
+        texture = UsdShade.Shader.Define(stage, root.AppendChild(name + "Texture"))
+        texture.CreateIdAttr("UsdUVTexture")
+        texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(relative))
+        texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set(color_space)
+        texture.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+        texture.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("clamp")
+        texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), "result")
+        if name == "roughness":
+            texture.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(material.roughness))
+        texture.CreateOutput(channel, kind)
+        shader.CreateInput(name, kind).ConnectToSource(texture.ConnectableAPI(), channel)
+
 
 
 def vessel_regions(names: Sequence[str]) -> dict[str, Any]:
@@ -107,6 +168,24 @@ def _write_scan(
     paths = {"hu_volume": "volume.npy", "volume_metadata": "volume.yaml"}
     if vessel_mask is None:
         return paths, {}
+    vessel_paths, report = write_vessel_artifacts(scan, folder, vessel_mask, vessel_names, max_gap_m)
+    return {**paths, **vessel_paths}, report
+
+
+def write_vessel_artifacts(
+    scan: ScanVolume,
+    folder: Path,
+    vessel_mask: ArrayLike,
+    vessel_names: Sequence[str] = (),
+    max_gap_m: float | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Write the scan-grid vessel mask, its centerline, and the vessel regions into ``folder``.
+
+    The bundle exporter and the asset editor both use this, so an edited bundle's vessel
+    files match a fresh export. See ``_write_scan`` for ``vessel_mask``, ``vessel_names``
+    and ``max_gap_m``. Returns the artifact paths and the centerline report.
+    """
+    paths: dict[str, str] = {}
     labels = np.asarray(vessel_mask)
     if labels.shape != scan.values.shape or not np.isin(labels, np.arange(max(len(vessel_names), 1) + 1)).all():
         raise ValueError("Vessel mask must match the scan grid and be binary, or hold labels 0..len(vessel_names)")
@@ -148,7 +227,7 @@ def _write_scan(
     return paths, report
 
 
-def _publish(output: str | Path, prefix: str, write: Callable[[Path], Any]) -> Path:
+def publish_directory(output: str | Path, prefix: str, write: Callable[[Path], Any]) -> Path:
     """Run write(folder) in a sibling staging folder, then move it to a new output path."""
     output = Path(output).expanduser().resolve()
     if output.exists():
@@ -182,8 +261,8 @@ def write_artifacts(
     Returns:
         The output directory.
     """
-    return _publish(output, ".ct-artifacts-",
-                    lambda folder: _write_scan(scan, folder, vessel_mask, vessel_names, max_gap_m))
+    return publish_directory(output, ".ct-artifacts-",
+                             lambda folder: _write_scan(scan, folder, vessel_mask, vessel_names, max_gap_m))
 
 
 def _vessel_labels(body: HumanBody, scan: ScanVolume, names: Sequence[str]) -> NDArray[np.integer]:
@@ -199,15 +278,30 @@ def _vessel_labels(body: HumanBody, scan: ScanVolume, names: Sequence[str]) -> N
     if imaging is None:
         raise ValueError("Vessel masks require attached CT")
     scan_from_body = np.linalg.inv(scan.ijk_to_ras_m) @ imaging.body_to_imaging
-    labels = np.zeros(scan.values_kji.shape, np.min_scalar_type(len(names)))
-    for label, name in enumerate(names, 1):
+    meshes = []
+    for name in names:
         structure = body.anatomy.structures[name]
         vertices, faces = structure.mesh.vertices, structure.mesh.faces
         if vertices is None or faces is None:
             raise ValueError(f"Missing vessel mesh: {name}")
+        meshes.append((name, transform_points(vertices, scan_from_body @ structure.local_to_body), faces))
+    return vessel_label_volume(scan, meshes)
+
+
+def vessel_label_volume(
+    scan: ScanVolume, meshes: Sequence[tuple[str, ArrayLike, ArrayLike]]
+) -> NDArray[np.integer]:
+    """Rasterize ``(name, vertices, faces)`` meshes onto the scan grid as a label volume.
+
+    Vertices are in scan voxel-index coordinates (i, j, k). The result is in scan array
+    order: 0 is background and ``i`` is ``meshes[i - 1]``. Where vessels overlap, the one
+    listed first keeps the voxel.
+    """
+    labels = np.zeros(scan.values_kji.shape, np.min_scalar_type(len(meshes)))
+    for label, (name, vertices, faces) in enumerate(meshes, 1):
         try:
             inside = voxelize_mesh(
-                transform_points(vertices, scan_from_body @ structure.local_to_body), faces,
+                vertices, faces,
                 shape_zyx=labels.shape, spacing_zyx_m=(1.0, 1.0, 1.0), origin_xyz_m=(0.0, 0.0, 0.0),
             )
         except ValueError as exc:
@@ -329,6 +423,7 @@ def write_usd(
         color = (0.88, 0.84, 0.69) if structure.kind.value == "bone" else tuple(0.25 + 0.65 * v / 255 for v in digest[:3])
         matrix = structure.local_to_world if placement is None else placement @ structure.local_to_body
         prim = mesh(prims[name], vertices, faces, color, 1.0, matrix, structure.enabled)
+        _surface_material(prim, structure.mesh, path)
         prim.SetDisplayName(name)
         prim.SetCustomDataByKey("anatomy:name", name)
         prim.SetCustomDataByKey("anatomy:kind", structure.kind.value)
@@ -393,7 +488,8 @@ def export_patient_twin(
         skin_opacity: Envelope opacity in [0, 1].
         repair_body: First repair the meshes (``quality.repair``; ``body`` itself is left unchanged) and bridge vessel
             gaps up to ``max_gap_m`` before skeletonizing the navigation centerline
-            (``quality.bridge_label_gaps``); the manifest's ``quality`` section records both.
+            (``quality.bridge_label_gaps``); the manifest's ``quality`` section records both and
+            the gap distance (``centerline_max_gap_m``).
         max_gap_m: Largest vessel gap to bridge, in meters; ``None`` skips bridging.
 
     Example:
@@ -434,6 +530,9 @@ def export_patient_twin(
             artifacts.update(paths)
             if quality is not None:
                 quality.update(centerline_report)
+                if vessel_labels is not None:
+                    # Recorded so an edited bundle bridges its regenerated vessels the same way.
+                    quality["centerline_max_gap_m"] = gap
         else:
             folder.mkdir()
         prims = write_usd(body, folder / "patient_anatomy.usdc", units=units, scan=None,
@@ -463,4 +562,4 @@ def export_patient_twin(
             manifest["quality"] = quality
         (folder / "patient_twin.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
 
-    return _publish(output, ".patient-twin-", write) / "patient_twin.yaml"
+    return publish_directory(output, ".patient-twin-", write) / "patient_twin.yaml"

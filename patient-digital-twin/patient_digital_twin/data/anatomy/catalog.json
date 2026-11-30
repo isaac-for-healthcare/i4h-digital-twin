@@ -1,0 +1,189 @@
+{
+  "hra-blood-vasculature-male-v1.3": {
+    "anatomy": "vasculature",
+    "description": "HRA male blood vasculature with aorta, named arteries and veins.",
+    "source_url": "https://purl.humanatlas.io/ref-organ/blood-vasculature-male/v1.3",
+    "license": "CC-BY-4.0",
+    "url": "https://cdn.humanatlas.io/digital-objects/ref-organ/blood-vasculature-male/v1.3/assets/3d-vh-m-blood-vasculature.glb",
+    "checksum": "sha256:3a9fe60549769f3a27c15a0901a055e7c4fd3a9f4a37f39a77f5047f0166d4c3",
+    "nodes": {
+      "aorta": [
+        "VH_M_aortic_arch",
+        "VH_M_ascending_aorta",
+        "VH_M_descending_aorta",
+        "VH_M_descending_aorta_a",
+        "VH_M_descending_aorta_b"
+      ],
+      "ascending_aorta": ["VH_M_ascending_aorta"],
+      "brachiocephalic_vein_left": ["VH_M_brachiocephalic_vein_L"],
+      "brachiocephalic_vein_right": ["VH_M_brachiocephalic_vein_R"],
+      "celiac_trunk": ["VH_M_celiac_trunk"],
+      "inferior_mesenteric_artery": ["VH_M_inferior_mesenteric_artery"],
+      "inferior_vena_cava": ["VH_M_inferior_vena_cava", "VH_M_inferior_vena_cava_b", "VH_M_inferior_vena_cava_a"],
+      "pulmonary_artery": ["VH_M_pulmonary_artery"],
+      "pulmonary_vein": ["VH_M_pulmonary_vein"],
+      "renal_artery_left": ["VH_M_left_renal_artery"],
+      "renal_artery_right": ["VH_M_right_renal_artery"],
+      "subclavian_artery_left": ["VH_M_left_subclavian_artery", "VH_M_left_subclavian_artery_a", "VH_M_left_subclavian_artery_b"],
+      "superior_mesenteric_artery": ["VH_M_superior_mesenteric_artery"],
+      "superior_vena_cava": ["VH_M_superior_vena_cava"]
+    },
+    "major_branches": {
+      "aorta": [
+        "VH_M_inferior_mesenteric_artery",
+        "VH_M_superior_mesenteric_artery",
+        "VH_M_left_renal_artery",
+        "VH_M_right_renal_artery",
+        "VH_M_brachiocephalic_artery",
+        "VH_M_brachiocephalic_artery_b",
+        "VH_M_brachiocephalic_artery_a",
+        "VH_M_left_common_carotid_artery",
+        "VH_M_left_common_carotid_artery_a",
+        "VH_M_left_common_carotid_artery_b",
+        "VH_M_left_subclavian_artery",
+        "VH_M_left_subclavian_artery_a",
+        "VH_M_left_subclavian_artery_b",
+        "VH_M_celiac_trunk"
+      ]
+    }
+  },
+  "hra-blood-vasculature-female-v1.3": {
+    "anatomy": "vasculature",
+    "description": "HRA female blood vasculature with aorta, named arteries and veins.",
+    "source_url": "https://purl.humanatlas.io/ref-organ/blood-vasculature-female/v1.3",
+    "license": "CC-BY-4.0",
+    "url": "https://cdn.humanatlas.io/digital-objects/ref-organ/blood-vasculature-female/v1.3/assets/3d-vh-f-blood-vasculature.glb",
+    "checksum": "sha256:6bf794b4255c254d03afe254f765c93e7394e4397068268d4eaa3cde50ffdf60",
+    "nodes": {
+      "aorta": [
+        "VH_F_aortic_arch",
+        "VH_F_ascending_aorta",
+        "VH_F_descending_aorta",
+        "VH_F_descending_aorta_a",
+        "VH_F_descending_aorta_b"
+      ],
+      "ascending_aorta": ["VH_F_ascending_aorta"],
+      "celiac_trunk": ["VH_F_celiac_trunk"],
+      "inferior_mesenteric_artery": ["VH_F_inferior_mesenteric_artery"],
+      "inferior_vena_cava": ["VH_F_inferior_vena_cava", "VH_F_inferior_vena_cava_a", "VH_F_inferior_vena_cava_b"],
+      "pulmonary_artery": ["VH_F_pulmonary_trunk"],
+      "pulmonary_vein": ["VH_F_pulmonary_vein"],
+      "renal_artery_left": ["VH_F_left_renal_artery"],
+      "renal_artery_right": ["VH_F_right_renal_artery"],
+      "subclavian_artery_left": ["VH_F_left_subclavian_artery", "VH_F_left_subclavian_artery_a", "VH_F_left_subclavian_artery_b"],
+      "superior_mesenteric_artery": ["VH_F_superior_mesenteric_artery"],
+      "superior_vena_cava": ["VH_F_superior_vena_cava"]
+    },
+    "major_branches": {
+      "aorta": [
+        "VH_F_right_renal_artery",
+        "VH_F_left_renal_artery",
+        "VH_F_celiac_trunk",
+        "VH_F_superior_mesenteric_artery",
+        "VH_F_inferior_mesenteric_artery",
+        "VH_F_left_common_carotid_artery",
+        "VH_F_left_common_carotid_artery_a",
+        "VH_F_left_common_carotid_artery_b",
+        "VH_F_left_subclavian_artery",
+        "VH_F_left_subclavian_artery_a",
+        "VH_F_left_subclavian_artery_b",
+        "VH_F_brachiocephalic_artery_b",
+        "VH_F_brachiocephalic_artery_a"
+      ],
+      "celiac_trunk": ["VH_F_common_hepatic_artery", "VH_F_splenic_artery"],
+      "inferior_mesenteric_artery": ["VH_F_left_colic_artery", "VH_F_superior_rectal_artery"],
+      "inferior_vena_cava": [
+        "VH_F_left_renal_vein",
+        "VH_F_right_renal_vein",
+        "VH_F_left_hepatic_vein",
+        "VH_F_middle_hepatic_vein",
+        "VH_F_right_hepatic_vein",
+        "VH_F_left_common_iliac_vein",
+        "VH_F_right_common_iliac_vein"
+      ],
+      "pulmonary_artery": ["VH_F_pulmonary_artery_L", "VH_F_pulmonary_artery_R"],
+      "superior_mesenteric_artery": ["VH_F_middle_colic_artery", "VH_F_right_colic_artery", "VH_F_ileocolic_artery"]
+    }
+  },
+  "hra-large-intestine-male-v1.3": {
+    "anatomy": "colon",
+    "description": "HRA male large intestine smooth regional course outline (not detailed haustra).",
+    "source_url": "https://purl.humanatlas.io/ref-organ/large-intestine-male/v1.3",
+    "license": "CC-BY-4.0",
+    "url": "https://cdn.humanatlas.io/digital-objects/ref-organ/large-intestine-male/v1.3/assets/3d-sbu-m-large-intestine.glb",
+    "checksum": "sha256:908a5c38bf14574a673f2d2619502281f7f9e47c46c4eba837aae2e80e38c489",
+    "nodes": {
+      "colon": [
+        "VH_M_ascending_colon",
+        "VH_M_descending_colon",
+        "VH_M_hepatic_flexure_of_colon",
+        "VH_M_sigmoid_colon",
+        "VH_M_splenic_flexure_of_colon",
+        "VH_M_transverse_colon"
+      ],
+      "rectum": ["VH_M_rectum"]
+    }
+  },
+  "hra-large-intestine-female-v1.3": {
+    "anatomy": "colon",
+    "description": "HRA female large intestine smooth regional course outline (not detailed haustra).",
+    "source_url": "https://purl.humanatlas.io/ref-organ/large-intestine-female/v1.3",
+    "license": "CC-BY-4.0",
+    "url": "https://cdn.humanatlas.io/digital-objects/ref-organ/large-intestine-female/v1.3/assets/3d-sbu-f-large-intestine.glb",
+    "checksum": "sha256:b3046d2af718e7f031578db4089a9f4bea707aa4a75af98aab78f172c2f53d74",
+    "nodes": {
+      "colon": [
+        "VH_F_hepatic_flexure_of_colon",
+        "VH_F_transverse_colon",
+        "VH_F_ascending_colon",
+        "VH_F_descending_colon",
+        "VH_F_sigmoid_colon",
+        "VH_F_splenic_flexure_of_colon"
+      ],
+      "rectum": ["VH_F_rectum"]
+    }
+  },
+  "voxel-man-aorta-male-15882019": {
+    "anatomy": "aorta",
+    "description": "VOXEL-MAN Visible Human Male aorta extracted from 1 mm label images.",
+    "source_url": "https://doi.org/10.5281/zenodo.15882019",
+    "license": "CC-BY-4.0",
+    "kind": "voxel-man-labels",
+    "url": "https://zenodo.org/api/records/15882019/files/VOXEL-MAN_segmented-internal-organs.zip/content",
+    "alternate_urls": ["https://zenodo.org/records/15882019/files/VOXEL-MAN_segmented-internal-organs.zip?download=1"],
+    "checksum": "md5:dbdfada24e69591bdf9650453918d9ef",
+    "size_bytes": 395086431,
+    "label_directory": "VOXEL-MAN_segmented-internal-organs/labels",
+    "first_slice": 1256,
+    "slice_count": 774,
+    "extraction": {"voxel_spacing_mm": [1, 1, 1], "gaussian_sigma_voxels": 0.6, "marching_cubes_level": 0.5},
+    "labels": [511, 512, 513, 514],
+    "nodes": {"aorta": ["aorta"]}
+  },
+  "voxel-man-colon-male-15882019": {
+    "anatomy": "colon",
+    "description": "VOXEL-MAN Visible Human Male colon (1 mm labels) showing haustral morphology alongside voxel ridges.",
+    "source_url": "https://doi.org/10.5281/zenodo.15882019",
+    "license": "CC-BY-4.0",
+    "kind": "voxel-man-labels",
+    "url": "https://zenodo.org/api/records/15882019/files/VOXEL-MAN_segmented-internal-organs.zip/content",
+    "alternate_urls": ["https://zenodo.org/records/15882019/files/VOXEL-MAN_segmented-internal-organs.zip?download=1"],
+    "checksum": "md5:dbdfada24e69591bdf9650453918d9ef",
+    "size_bytes": 395086431,
+    "label_directory": "VOXEL-MAN_segmented-internal-organs/labels",
+    "first_slice": 1256,
+    "slice_count": 774,
+    "extraction": {"voxel_spacing_mm": [1, 1, 1], "gaussian_sigma_voxels": 0.6, "marching_cubes_level": 0.5},
+    "labels": [
+      1555, 1556, 1557, 1558, 1559, 1560,
+      1545, 1546, 1547, 1548, 1549, 1551,
+      1518, 1519, 1521, 1522, 1523,
+      1526, 1527, 1528, 1529, 1530,
+      1503, 1505, 1507, 1509, 1511,
+      1538, 1539, 1540, 1541, 1543, 1574,
+      1566, 1567, 1568, 1569, 1570, 1572, 1584, 1587,
+      1579, 1582, 1585
+    ],
+    "nodes": {"colon": ["colon"]}
+  }
+}

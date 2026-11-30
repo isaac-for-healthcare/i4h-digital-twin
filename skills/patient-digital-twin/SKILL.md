@@ -44,9 +44,10 @@ for i4h-workflows, using only the documented `patient_digital_twin` API and CLI.
 uv pip install './patient-digital-twin[pipeline]'   # USD export + VTK/SciPy centerlines
 ```
 
-Extras: `pipeline` (usd-core, vtk, scipy), `usd`, `dicom` (SimpleITK), `nvsegment`,
+Extras: `pipeline` (USD, VTK, SciPy), `editing` (pipeline, mesh processing and both agent SDKs),
+`texture` (pipeline and mesh/image processing; `patient-digital-twin setup texture` installs TRELLIS.2), `usd`, `dicom` (SimpleITK), `nvsegment`,
 `nvgenerate` (inference dependencies only; model checkouts and weights are separate),
-and `dev` (pytest). STL/OBJ import needs `trimesh`. The root aggregate package uses
+and `dev` (pytest). Run `patient-digital-twin setup editing` after installing `editing` to prepare Blender. The root aggregate package uses
 the same extras prefixed with `patient-`. `usd-core` does not install Isaac Sim.
 
 ## Task → call
@@ -91,8 +92,8 @@ All public classes import from `patient_digital_twin`; `scan_volume`, `export`, 
 - Exports repair simple mesh errors in what they write (the body is left unchanged; `body.repair()` repairs it in place) and bridge vessel gaps up to 5 mm within one
   circulation; the bundle's `quality` section lists the changes. `repair_body=False` exports raw.
 - Output directories (and the CLI's output) must be new. `export_to_usd` replaces a file.
-- In-process NV inference changes the working directory under a lock; pass
-  `python_executable=` (CLI `--python`) to run the model in another environment.
+- In-process NV inference changes the working directory under a lock; the CLI runs the model in a subprocess using the same Python interpreter.
+  Direct importer callers can still select in-process execution.
 - `scan_volume.py` is kept byte-identical with sensor-simulation; do not edit it here.
 
 ## Prerequisites
@@ -131,7 +132,7 @@ patients or backends.
 - Export fails because the output exists: choose a new directory (bundles, CLI output); `export_to_usd` replaces only a single file.
 - Bundle vessel mask or centerline errors: confirm the CT shares the segmentation grid and that the requested `vessel_names` were imported.
 - `extract_topology` stores nothing: install `vtk`/`scipy` (`pipeline` extra) and check the meshes are closed.
-- NV model import errors: rerun with `--python` pointing at the environment that has the model dependencies.
+- NV model import errors: install the model dependencies in the active environment; CLI workers use the same Python.
 
 ## Examples
 
