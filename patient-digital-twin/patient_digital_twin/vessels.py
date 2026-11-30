@@ -79,7 +79,7 @@ ARTERY_DEFAULT = TERRITORY_STIFFNESS["peripheral"]  # Unlisted arteries.
 VEIN_DEFAULT = VesselStiffness(50.0, "muller_toro_2014")  # c0 of about 1.5 m/s; unlisted veins.
 
 # Space-separated names; '{s}' expands to left and right. An arterial row names its territory.
-_ROWS = [
+_ROWS: list[tuple[str, str | VesselStiffness]] = [
     ("aorta ascending_aorta aortic_arch thoracic_aorta abdominal_aorta brachiocephalic_trunk "
      "common_carotid_artery_{s} subclavian_artery_{s} renal_artery_{s} iliac_artery_{s} "
      "common_iliac_artery_{s}", "aortic"),
