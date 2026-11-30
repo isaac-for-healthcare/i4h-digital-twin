@@ -24,7 +24,8 @@ def test_catalog_entries_and_local_glb_resolution(tmp_path, monkeypatch):
     for reference_id, entry in catalog.items():
         assert entry['license'] == 'CC-BY-4.0', reference_id
         assert entry['source_url'].startswith('https://') and entry['url'].startswith('https://'), reference_id
-        assert ':' in entry['checksum'] and entry['description'] and entry['nodes'], reference_id
+        algo, _, digest = entry['checksum'].partition(':')
+        assert algo == 'sha256' and len(digest) == 64 and entry['description'] and entry['nodes'], reference_id
         if entry.get('kind') == 'voxel-man-labels':
             assert entry['labels'] and entry['extraction'], reference_id
 
@@ -65,6 +66,12 @@ def test_label_recipe_materialization_and_checksum_cache(tmp_path, monkeypatch):
     data = stream.getvalue()
     monkeypatch.setattr(assets.urllib.request, 'urlopen', lambda *args, **kwargs: io.BytesIO(data))
 
+    with pytest.raises(ValueError, match='pinned sha256 checksum'):
+        assets._download(
+            {'url': 'https://example.org/source.zip', 'checksum': 'md5:' + hashlib.md5(data).hexdigest()},
+            tmp_path / 'md5-cache',
+            '.zip',
+        )
     bad_source = {'url': 'https://example.org/source.zip', 'checksum': 'sha256:' + '0' * 64}
     with pytest.raises(ValueError, match='Downloaded reference checksum'):
         assets._download(bad_source, tmp_path / 'bad-cache', '.zip')
@@ -73,7 +80,7 @@ def test_label_recipe_materialization_and_checksum_cache(tmp_path, monkeypatch):
         'anatomy': 'aorta',
         'kind': 'voxel-man-labels',
         'url': 'https://example.org/source.zip',
-        'checksum': 'md5:' + hashlib.md5(data).hexdigest(),
+        'checksum': 'sha256:' + hashlib.sha256(data).hexdigest(),
         'label_directory': 'source/labels',
         'first_slice': 100,
         'slice_count': 6,

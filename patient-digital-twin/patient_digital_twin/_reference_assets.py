@@ -68,8 +68,8 @@ def _download_stream(url: str, destination: Path) -> None:
         shutil.copyfileobj(response, stream, 1024 * 1024)
 
 
-def _checksum(path: Path, algorithm: str = 'sha256') -> str:
-    digest = hashlib.new(algorithm)
+def _checksum(path: Path) -> str:
+    digest = hashlib.sha256()
     with path.open('rb') as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(chunk)
@@ -77,16 +77,16 @@ def _checksum(path: Path, algorithm: str = 'sha256') -> str:
 
 
 def _download(source: dict, cache: Path, suffix: str) -> Path:
-    algorithm, expected = source['checksum'].split(':', 1)
-    if algorithm not in {'sha256', 'md5'} or not re.fullmatch(r'[0-9a-f]+', expected):
-        raise ValueError('Reference download requires a supported pinned checksum')
+    algorithm, _, expected = source['checksum'].partition(':')
+    if algorithm != 'sha256' or not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise ValueError('Reference download requires a pinned sha256 checksum')
     size = source.get('size_bytes')
     if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size <= 0):
         raise ValueError('Reference download size_bytes must be a positive integer')
-    destination = cache / 'downloads' / (algorithm + '-' + expected + suffix)
+    destination = cache / 'downloads' / ('sha256-' + expected + suffix)
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_file():
-        if _checksum(destination, algorithm) == expected:
+        if _checksum(destination) == expected:
             return destination
         logger.warning('Cached reference %s fails its checksum; downloading it again', destination)
         destination.unlink()
@@ -104,7 +104,7 @@ def _download(source: dict, cache: Path, suffix: str) -> Path:
                 except _RangeNotHonored:
                     logger.warning('%s does not serve byte ranges; downloading it as one stream', url)
                     _download_stream(url, temporary)
-            if _checksum(temporary, algorithm) != expected:
+            if _checksum(temporary) != expected:
                 raise ValueError(f'Downloaded reference checksum mismatch: {url}')
             os.replace(temporary, destination)
             return destination

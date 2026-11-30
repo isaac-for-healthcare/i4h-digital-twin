@@ -78,4 +78,4 @@ ignore_missing_imports = true
 follow_imports = "silent"
 
 [tool.setuptools.package-data]
-patient_digital_twin = ["data/textures/*.json", "data/textures/*.png", "data/anatomy/*.json"]
+patient_digital_twin = ["data/textures/*.json", "data/textures/*.png", "data/textures/SOURCES.md", "data/anatomy/*.json"]

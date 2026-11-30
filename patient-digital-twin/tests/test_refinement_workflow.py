@@ -92,6 +92,13 @@ def test_workflow_bundle_and_usd_contract(patient, tmp_path, monkeypatch):
 
     vessels = ['aorta', 'inferior_vena_cava']
     ref = TextureReference(tile, {'surface': 'adventitia'})
+    monkeypatch.delenv('I4H_ALLOW_BLENDER_CODE', raising=False)
+    with pytest.raises(ValueError, match='allow-blender-code'):
+        PatientWorkflow(cleanup=None, agent=AgentOptions(prompt='edit')).run(
+            patient, tmp_path / 'blocked.usdc'
+        )
+    monkeypatch.setenv('I4H_ALLOW_BLENDER_CODE', '1')
+    assert AgentOptions(prompt='edit', allow_blender_code=False).allow_blender_code is False
     result = PatientWorkflow(
         cleanup=None,
         agent=AgentOptions(prompt='edit'),
@@ -231,7 +238,11 @@ def test_workflow_resume_recovers_agent_and_texture_stages(patient, tmp_path, mo
     tile = tmp_path / 'tile.png'
     Image.new('RGB', (4, 4)).save(tile)
     pipeline = PatientWorkflow(
-        agent=AgentOptions(task='complete', anatomy_references={'aorta': external_ref}),
+        agent=AgentOptions(
+            task='complete',
+            anatomy_references={'aorta': external_ref},
+            allow_blender_code=True,
+        ),
         default_textures=False,
         textures={'aorta': TextureReference(tile, {})},
         texture_runtime=TextureRuntime(tmp_path),
@@ -265,7 +276,10 @@ def test_workflow_resume_recovers_agent_and_texture_stages(patient, tmp_path, mo
     monkeypatch.setattr(
         session, 'run', lambda ws, s, out, opt, *, fresh, **kw: cli_fresh.append(fresh) or out.mkdir()
     )
-    assert agent_cli.main(['resume', '--workspace', str(standalone_ws), '--output', str(tmp_path / 'cli-out'), '--backend', 'codex']) == 0
+    assert agent_cli.main([
+        'resume', '--workspace', str(standalone_ws), '--output', str(tmp_path / 'cli-out'),
+        '--backend', 'codex', '--allow-blender-code',
+    ]) == 0
     assert cli_fresh == [True]
 
     # Incompatible checkpoint schema version is refused explicitly.

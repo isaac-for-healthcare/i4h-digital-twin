@@ -17,7 +17,7 @@ import numpy as np
 import yaml
 
 from ._workflow_checkpoint import Checkpoint
-from .agent import AgentOptions
+from .agent import AgentOptions, require_blender_code
 from .body import HumanBody
 from .export import USD_SUFFIXES, publish_directory
 from .geometry import CENTERLINE_SPACING_M, CenterlineGraph, centerline_spacing
@@ -242,8 +242,9 @@ class PatientWorkflow:
         return textures, retained
 
     def _check_selection(self, body: HumanBody, selected: set[str]) -> None:
-        # A mistyped name must fail here, before cleanup and checkpointing.
+        # A mistyped name or missing opt-in must fail here, before cleanup and checkpointing.
         if self.agent:
+            require_blender_code(self.agent)
             selected = selected | set(self.agent.anatomy_references) | set(self.agent.targets)
         if missing := [name for name in selected if name not in body.anatomy.structures
                        or body.anatomy.structures[name].is_empty]:

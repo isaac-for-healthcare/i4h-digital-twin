@@ -20,7 +20,7 @@ import numpy as np
 
 from ..anatomy import MeshGeometry, SurfaceMaterial
 from ..geometry import validate_triangles
-from ._trellis import MODEL
+from ._trellis import MODEL, MODEL_REVISIONS
 from .tiles import MissingTextureDefault, TextureReference, default_texture_reference
 
 # The CUDA worker script, run in a separate process.
@@ -242,7 +242,7 @@ def texture_mesh(
     identity = check_runtime(runtime) if identity is None else identity
     config = dict(asdict(options), texture_square=str(reference.image),
                   trellis_root=str(Path(runtime.checkout).expanduser().resolve()),
-                  model=MODEL)
+                  model=MODEL, model_revisions=dict(MODEL_REVISIONS))
     digest = hashlib.sha256(json.dumps([config, identity], sort_keys=True).encode())
     for array in (vertices, faces):
         digest.update(str((array.shape, array.dtype)).encode())

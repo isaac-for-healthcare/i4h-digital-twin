@@ -6,11 +6,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 from datetime import timedelta
 from pathlib import Path
 
 from ..anatomy import is_vessel
-from . import DEFAULT_CODEX_EFFORT, DEFAULT_CODEX_MODEL, AgentOptions, SessionOptions
+from . import (
+    DEFAULT_CODEX_EFFORT,
+    DEFAULT_CODEX_MODEL,
+    AgentOptions,
+    SessionOptions,
+    require_blender_code,
+)
 from .assets import AssetValidationError, finalize, load_workspace, prepare
 from .backends import (
     DEFAULT_BUDGET_USD,
@@ -100,6 +107,13 @@ def run(workspace: Path, settings: dict, output: Path, options: SessionOptions, 
     prompt, only the scene is exported and published. Every failure first saves the
     current scene, so the edit can be recovered.
     """
+    if prompt is not None:
+        require_blender_code(options)
+        print(
+            'Warning: running unsandboxed agent-generated Python in Blender with current user permissions.',
+            file=sys.stderr,
+            flush=True,
+        )
     print('Connecting to Blender…', flush=True)
     with blender_session(workspace, mcp or mcp_config(), options.blender_mode) as config:
         asyncio.run(blender_call(config, 'open_asset' if fresh else 'open_checkpoint', workspace))
@@ -142,6 +156,7 @@ def published_path(output: Path, settings: dict) -> Path:
 
 def edit_asset(source: str | Path, output: str | Path, options: AgentOptions, *, workspace: str | Path) -> Path:
     """Edit ``source`` with the agent and publish the result to a new ``output`` directory."""
+    require_blender_code(options)
     output, workspace = Path(output).resolve(), Path(workspace).resolve()
     if output.exists():
         raise FileExistsError(f'Use a new output directory: {output}')
@@ -154,6 +169,7 @@ def edit_asset(source: str | Path, output: str | Path, options: AgentOptions, *,
 def resume_asset(workspace: Path, output: Path, options: SessionOptions, *,
                  continuation: str | None = None) -> Path:
     """Reopen the workspace's saved scene (or prepared input if unsaved), continue its task, and publish."""
+    require_blender_code(options)
     settings = load_workspace(workspace)
     fresh = not (workspace / 'edited.blend').is_file()
     if fresh and not (workspace / 'input.usdc').is_file():

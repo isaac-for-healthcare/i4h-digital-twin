@@ -35,7 +35,7 @@ patient-digital-twin setup editing
 
 ## Texture generation
 
-TRELLIS.2 uses the gated DINOv3 encoder — accept its terms at [facebook/dinov3-vitl16-pretrain-lvd1689m](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m) first.
+[`microsoft/TRELLIS.2-4B`](https://huggingface.co/microsoft/TRELLIS.2-4B) (MIT) uses the gated [`facebook/dinov3-vitl16-pretrain-lvd1689m`](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m) encoder (Meta DINOv3 License) — accept its terms on Hugging Face first, and comply with both upstream licenses when redistributing generated textures. Packaged conditioning tiles are documented in [`data/textures/SOURCES.md`](../patient_digital_twin/data/textures/SOURCES.md).
 
 Requires Linux x86_64 with an NVIDIA GPU, `git`, `uv`, a C++ compiler, and a CUDA toolkit (`nvcc` / `CUDA_HOME`) matching `torch.version.cuda` (tested with PyTorch 2.6.0+cu124 and CUDA 12.9).
 

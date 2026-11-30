@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Collection
 from pathlib import Path
 from uuid import uuid4
 
@@ -110,6 +111,7 @@ def finalize(workspace: Path, output: Path) -> Path:
         paths.append(str(prim.GetAttribute('userProperties:i4h_path').Get()) if prim else '')
     if len(paths) != len(set(paths)) or set(paths) != set(settings['paths']):
         raise ValueError('Edited USD must contain each original mesh identity exactly once')
+    trusted_original = _existing_assets(original)
     changed = [_merge_mesh(original.GetPrimAtPath(path), mesh) for path, mesh in zip(paths, meshes)]
     _merge_materials(original, edited, meshes, paths, settings['token'])
 
@@ -134,13 +136,14 @@ def finalize(workspace: Path, output: Path) -> Path:
             companion = source.parent / 'human_body.usdc'
             if companion.is_file():
                 standalone = Usd.Stage.Open(Usd.Stage.Open(str(companion)).Flatten())
+                trusted_standalone = _existing_assets(standalone)
                 pairs = [(mesh, path) for mesh, path in zip(meshes, paths) if standalone.GetPrimAtPath(path)]
                 for _, path in pairs:
                     _merge_mesh(standalone.GetPrimAtPath(path), original.GetPrimAtPath(path), local=True)
                 _merge_materials(standalone, edited, [m for m, _ in pairs], [p for _, p in pairs], settings['token'])
-                _copy_textures(standalone, workspace, folder)
+                _copy_textures(standalone, workspace, folder, trusted=trusted_standalone)
                 standalone.Export(str(folder / companion.name))
-        _copy_textures(original, workspace, target.parent)
+        _copy_textures(original, workspace, target.parent, trusted=trusted_original)
         original.Export(str(target))
         reopened = Usd.Stage.Open(str(target))
         if not reopened or str(reopened.GetDefaultPrim().GetPath()) != '/HumanBody':
@@ -256,8 +259,25 @@ def _merge_materials(original, edited, meshes, paths, token):
                     prop.SetConnections(connections)
 
 
-def _copy_textures(stage, workspace, destination):
-    """Package texture dependencies with relative paths beside the final USD."""
+_TEXTURE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff', '.bmp'}
+
+
+def _existing_assets(stage) -> set[tuple[str, str, str]]:
+    """Record asset attributes already present on a trusted stage before merging edits."""
+    existing: set[tuple[str, str, str]] = set()
+    for prim in stage.Traverse():
+        for attr in prim.GetAttributes():
+            if attr.GetTypeName() == Sdf.ValueTypeNames.Asset and (asset := attr.Get()) and asset.path:
+                existing.add((str(prim.GetPath()), attr.GetName(), asset.resolvedPath or asset.path))
+    return existing
+
+
+def _copy_textures(stage, workspace, destination, *, trusted: Collection[tuple[str, str, str]] = ()):
+    """Package validated workspace texture images with relative paths beside the final USD."""
+    from PIL import Image
+
+    root = Path(workspace).resolve()
+    dest = Path(destination).resolve()
     for prim in stage.Traverse():
         for attr in prim.GetAttributes():
             if attr.GetTypeName() != Sdf.ValueTypeNames.Asset:
@@ -265,12 +285,29 @@ def _copy_textures(stage, workspace, destination):
             asset = attr.Get()
             if not asset or not asset.path:
                 continue
-            path = Path(asset.resolvedPath or asset.path)
-            if not path.is_absolute():
-                path = workspace / path
-            if not path.is_file():
+            key = (str(prim.GetPath()), attr.GetName(), asset.resolvedPath or asset.path)
+            if key in trusted:
+                source_path = Path(asset.resolvedPath or asset.path)
+                if not source_path.is_absolute():
+                    source_path = dest / source_path
+                if not source_path.is_file():
+                    raise ValueError(f'Unresolved texture: {asset.path}')
+                attr.Set(Sdf.AssetPath(copy_texture(source_path, dest)))
+                continue
+            raw = Path(asset.path)
+            resolved = (raw if raw.is_absolute() else root / raw).resolve()
+            if not resolved.is_relative_to(root):
+                raise ValueError(f'Texture path escapes workspace: {asset.path}')
+            if not resolved.is_file():
                 raise ValueError(f'Unresolved texture: {asset.path}')
-            attr.Set(Sdf.AssetPath(copy_texture(path, destination)))
+            if resolved.suffix.lower() not in _TEXTURE_SUFFIXES:
+                raise ValueError(f'Unsupported texture file type: {asset.path}')
+            try:
+                with Image.open(resolved) as image:
+                    image.verify()
+            except Exception as exc:
+                raise ValueError(f'Invalid texture image {asset.path}: {exc}') from exc
+            attr.Set(Sdf.AssetPath(copy_texture(resolved, dest)))
 
 
 def _navigation(stage, manifest, folder, names):
@@ -360,6 +397,7 @@ def restore_appearance(target: Path, edited: Usd.Stage, textured: set[str]) -> N
     matches the normalized winding.
     """
     stage = Usd.Stage.Open(str(target))
+    trusted = _existing_assets(stage)
     meshes = [prim for prim in edited.Traverse() if prim.IsA(UsdGeom.Mesh)
               and prim.GetCustomDataByKey('anatomy:name') not in textured
               and stage.GetPrimAtPath(prim.GetPath())]
@@ -376,5 +414,5 @@ def restore_appearance(target: Path, edited: Usd.Stage, textured: set[str]) -> N
             if child.IsA(UsdGeom.Subset):
                 Sdf.CopySpec(edited.GetRootLayer(), child.GetPath(), stage.GetRootLayer(), child.GetPath())
     _merge_materials(stage, edited, meshes, [str(mesh.GetPath()) for mesh in meshes], 'refinement')
-    _copy_textures(stage, Path(edited.GetRootLayer().realPath).parent, target.parent)
+    _copy_textures(stage, Path(edited.GetRootLayer().realPath).parent, target.parent, trusted=trusted)
     stage.GetRootLayer().Save()

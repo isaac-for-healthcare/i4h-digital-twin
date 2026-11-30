@@ -30,6 +30,7 @@ from patient_digital_twin.agent.completion import (
 )
 from patient_digital_twin.geometry import transform_points
 from patient_digital_twin.scan_volume import from_array
+from PIL import Image
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 from scipy.ndimage import binary_dilation
 
@@ -90,19 +91,33 @@ def test_finalize_validates_edits_and_preserves_usd_contract(asset, tmp_path):
     with pytest.raises(AssetValidationError, match="would repair the edited mesh aorta: {'duplicate_faces': 1}"):
         finalize(work, tmp_path / 'repair-rejected')
 
-    # Restore clean faces and attach a portable texture; missing texture file is rejected cleanly.
+    # Restore clean faces and validate workspace containment + image verification on textures.
     mesh.GetFaceVertexIndicesAttr().Set(faces)
     mesh.GetFaceVertexCountsAttr().Set([3] * (len(faces) // 3))
     texture = work / 'color.png'
+    outside = tmp_path / 'outside.png'
+    Image.new('RGB', (4, 4), (10, 20, 30)).save(outside)
     material = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()[0]
     shader = UsdShade.Shader.Define(edited, material.GetPath().AppendChild('Texture'))
     shader.CreateIdAttr('UsdUVTexture')
-    shader.CreateInput('file', Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(str(texture)))
+    file_input = shader.CreateInput('file', Sdf.ValueTypeNames.Asset)
+    for escaped in (str(outside), '../outside.png'):
+        file_input.Set(Sdf.AssetPath(escaped))
+        edited.Export(str(work / 'edited.usdc'))
+        with pytest.raises(ValueError, match='escapes workspace'):
+            finalize(work, tmp_path / 'escaped-tex')
+
+    file_input.Set(Sdf.AssetPath('color.png'))
     edited.Export(str(work / 'edited.usdc'))
     with pytest.raises(ValueError, match='Unresolved texture'):
         finalize(work, tmp_path / 'missing-tex')
 
-    texture.write_bytes(b'texture-dependency')
+    texture.write_bytes(b'not-an-image')
+    with pytest.raises(ValueError, match='Invalid texture image'):
+        finalize(work, tmp_path / 'invalid-tex')
+
+    Image.new('RGB', (4, 4), (200, 40, 40)).save(texture)
+    expected_bytes = texture.read_bytes()
     output = finalize(work, tmp_path / 'final')
     assert source.read_bytes() == before
     stage, original = Usd.Stage.Open(str(output)), Usd.Stage.Open(str(source))
@@ -118,7 +133,7 @@ def test_finalize_validates_edits_and_preserves_usd_contract(asset, tmp_path):
     )
     bound = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
     tex_attr = stage.GetPrimAtPath(bound.GetPath().AppendChild('Texture')).GetAttribute('inputs:file').Get()
-    assert Path(tex_attr.resolvedPath).read_bytes() == b'texture-dependency'
+    assert Path(tex_attr.resolvedPath).read_bytes() == expected_bytes
 
     # Deleted anatomy prims never publish.
     edited.RemovePrim('/HumanBody/Anatomy/aorta')

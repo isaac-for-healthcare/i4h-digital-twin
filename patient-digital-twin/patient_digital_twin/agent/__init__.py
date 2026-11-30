@@ -3,6 +3,7 @@
 """Agent editing options; importing this package starts no session and needs no SDK."""
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +13,7 @@ import numpy as np
 from ..references import resolve_references
 from .prompts import validate_task_scope
 
+ALLOW_BLENDER_CODE_ENV = 'I4H_ALLOW_BLENDER_CODE'
 BACKENDS = ('codex', 'claude')
 # Codex sessions use these unless a model or effort is given; Claude uses its SDK defaults.
 DEFAULT_CODEX_MODEL = 'gpt-6.2-astra'
@@ -24,6 +26,10 @@ BLENDER_MODES = ('auto', 'virtual', 'existing')
 
 class AssetValidationError(ValueError):
     """The edited asset needs repair before it can be published."""
+
+
+def _default_allow_blender_code() -> bool:
+    return os.environ.get(ALLOW_BLENDER_CODE_ENV, '').strip().lower() in {'1', 'true', 'yes'}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -43,8 +49,11 @@ class SessionOptions:
     budget_usd: float | None = None
     token_budget: int | None = None
     max_repairs: int = 2
+    allow_blender_code: bool = field(default_factory=_default_allow_blender_code)
 
     def __post_init__(self):
+        if not isinstance(self.allow_blender_code, bool):
+            raise ValueError('allow_blender_code must be a bool')
         if self.backend not in BACKENDS:
             raise ValueError(f'Unsupported agent backend: {self.backend}')
         if self.blender_mode not in BLENDER_MODES:
@@ -79,3 +88,13 @@ class AgentOptions(SessionOptions):
         validate_task_scope(self.task, self.targets, self.prompt, references=self.anatomy_references,
                             major_branching=self.include_major_branches)
         resolve_references(self.anatomy_references, self.include_major_branches)
+
+
+def require_blender_code(options: SessionOptions) -> None:
+    """Refuse to launch an LLM-driven Blender session unless explicitly opted in."""
+    if not options.allow_blender_code:
+        raise ValueError(
+            'Agent editing runs unsandboxed Python in Blender with your user permissions. '
+            f'Pass --allow-blender-code, set {ALLOW_BLENDER_CODE_ENV}=1, or pass '
+            'allow_blender_code=True on trusted inputs only.'
+        )

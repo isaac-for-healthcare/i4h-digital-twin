@@ -17,7 +17,25 @@ from uuid import uuid4
 import numpy as np
 
 MODEL = 'microsoft/TRELLIS.2-4B'
+MODEL_REVISION = 'af44b45f2e35a493886929c6d786e563ec68364d'
 IMAGE_ENCODER = 'facebook/dinov3-vitl16-pretrain-lvd1689m'
+IMAGE_ENCODER_REVISION = 'ea8dc2863c51be0a264bab82070e3e8836b02d51'
+MODEL_REVISIONS = {
+    MODEL: MODEL_REVISION,
+    IMAGE_ENCODER: IMAGE_ENCODER_REVISION,
+}
+MODEL_FILES: dict[str, tuple[str, ...]] = {
+    MODEL: (
+        'texturing_pipeline.json',
+        'ckpts/shape_enc_next_dc_f16c32_fp16.json',
+        'ckpts/shape_enc_next_dc_f16c32_fp16.safetensors',
+        'ckpts/tex_dec_next_dc_f16c32_fp16.json',
+        'ckpts/tex_dec_next_dc_f16c32_fp16.safetensors',
+        'ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.json',
+        'ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors',
+    ),
+    IMAGE_ENCODER: ('config.json', 'model.safetensors'),
+}
 # Native modules built by `patient-digital-twin setup texture`.
 NATIVE_MODULES = ('cumesh', 'flex_gemm', 'o_voxel', 'nvdiffrast.torch', 'flash_attn', 'trellis2.pipelines')
 # Keep all texturing sub-models resident on GPU when VRAM meets this threshold (bytes).
@@ -52,6 +70,7 @@ def match_tile_palette(generated, reference):
 
 def load_pipeline(model: str):
     """Load the released texture denoiser/decoder without unused shape generators."""
+    from huggingface_hub import snapshot_download
     from trellis2.modules import image_feature_extractor
     from trellis2.pipelines import Trellis2TexturingPipeline, samplers
     from trellis2.pipelines.base import Pipeline
@@ -59,9 +78,15 @@ def load_pipeline(model: str):
     class TexturePipeline(Trellis2TexturingPipeline):
         model_names_to_load = ["shape_slat_encoder", "tex_slat_decoder", "tex_slat_flow_model_1024"]
 
+    # Snapshot at the pinned commit so TRELLIS.2 loads local files rather than floating Hub refs.
+    model_path = (
+        snapshot_download(model, revision=MODEL_REVISIONS[model], allow_patterns=list(MODEL_FILES[model]))
+        if model in MODEL_REVISIONS
+        else model
+    )
     # Bypass Trellis2TexturingPipeline.from_pretrained, which unconditionally loads
     # unused shape-generation sub-models and the BiRefNet background remover.
-    pipeline = Pipeline.from_pretrained.__func__(TexturePipeline, model, "texturing_pipeline.json")
+    pipeline = Pipeline.from_pretrained.__func__(TexturePipeline, model_path, "texturing_pipeline.json")
     config = pipeline._pretrained_args
     pipeline.tex_slat_sampler = getattr(samplers, config["tex_slat_sampler"]["name"])(
         **config["tex_slat_sampler"]["args"]
@@ -70,7 +95,13 @@ def load_pipeline(model: str):
     pipeline.shape_slat_normalization = config["shape_slat_normalization"]
     pipeline.tex_slat_normalization = config["tex_slat_normalization"]
     conditioning = config["image_cond_model"]
-    pipeline.image_cond_model = getattr(image_feature_extractor, conditioning["name"])(**conditioning["args"])
+    cond_args = dict(conditioning["args"])
+    cond_model = cond_args.get("model_name")
+    if cond_model in MODEL_REVISIONS:
+        cond_args["model_name"] = snapshot_download(
+            cond_model, revision=MODEL_REVISIONS[cond_model], allow_patterns=list(MODEL_FILES[cond_model])
+        )
+    pipeline.image_cond_model = getattr(image_feature_extractor, conditioning["name"])(**cond_args)
     # Tissue tiles are already cropped; no background-removal model is needed.
     pipeline.rembg_model = None
     pipeline.low_vram = True
@@ -217,25 +248,22 @@ def serve(trellis_root: str, model: str) -> None:
 def cache_identity(root: Path) -> dict:
     from huggingface_hub import try_to_load_from_cache
 
-    models = {
-        MODEL: ['texturing_pipeline.json',
-            'ckpts/shape_enc_next_dc_f16c32_fp16.json', 'ckpts/shape_enc_next_dc_f16c32_fp16.safetensors',
-            'ckpts/tex_dec_next_dc_f16c32_fp16.json', 'ckpts/tex_dec_next_dc_f16c32_fp16.safetensors',
-            'ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.json', 'ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors'],
-        IMAGE_ENCODER: ['config.json', 'model.safetensors'],
-    }
     files = [Path(__file__), *sorted((root / 'trellis2').rglob('*.py'))]
     missing = False
-    for repo, names in models.items():
+    for repo, names in MODEL_FILES.items():
+        revision = MODEL_REVISIONS[repo]
         for name in names:
-            cached = try_to_load_from_cache(repo, name)
+            cached = try_to_load_from_cache(repo, name, revision=revision)
             if isinstance(cached, str):
                 files.append(Path(cached).resolve())
             else:
                 missing = True
     # Unknown weights cannot safely share an inference checkpoint.
-    return {'files': [(str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in files],
-            'uncached': uuid4().hex if missing else None}
+    return {
+        'revisions': dict(MODEL_REVISIONS),
+        'files': [(str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in files],
+        'uncached': uuid4().hex if missing else None,
+    }
 
 
 def require_model_access() -> None:
@@ -245,7 +273,7 @@ def require_model_access() -> None:
 
     for repo, filename in ((MODEL, 'texturing_pipeline.json'), (IMAGE_ENCODER, 'config.json')):
         try:
-            hf_hub_download(repo, filename)
+            hf_hub_download(repo, filename, revision=MODEL_REVISIONS[repo])
         except GatedRepoError as error:
             raise RuntimeError(f'Hugging Face denies access to {repo}. Accept its terms at '
                                f'https://huggingface.co/{repo}, then run: hf auth login') from error

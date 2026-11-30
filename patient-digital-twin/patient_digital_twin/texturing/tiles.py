@@ -11,6 +11,7 @@ from ..anatomy import canonical_name, is_vessel
 from ..vessels import is_vein
 
 DEFAULT_TILES = Path(__file__).resolve().parents[1] / 'data' / 'textures'
+_LFS_POINTER_HEADER = b'version https://git-lfs.github.com/spec/v1'
 
 
 @dataclass(frozen=True)
@@ -22,13 +23,20 @@ class TextureReference:
     def validate(self) -> None:
         if not self.image.is_file():
             raise FileNotFoundError(f'Texture tile not found: {self.image}')
+        with self.image.open('rb') as stream:
+            header = stream.read(len(_LFS_POINTER_HEADER))
+        if header == _LFS_POINTER_HEADER:
+            raise ValueError(
+                f'Texture tile is an unfetched Git LFS pointer: {self.image}. '
+                'Run `git lfs pull` in the repository checkout before installing or texturing.'
+            )
 
     @classmethod
     def load(cls, path: str | Path) -> TextureReference:
         path = Path(path).expanduser().resolve()
-        if not path.is_file():
-            raise FileNotFoundError(f'Texture tile not found: {path}')
-        return cls(path, {'file': path.name})
+        reference = cls(path, {'file': path.name})
+        reference.validate()
+        return reference
 
 
 class MissingTextureDefault(ValueError):

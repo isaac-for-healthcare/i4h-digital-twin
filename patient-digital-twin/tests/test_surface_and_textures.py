@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Surface cleanup, UV seam preservation, texture caching, defaults, and worker IPC."""
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,7 +23,7 @@ from patient_digital_twin import (
 )
 from patient_digital_twin.anatomy import CATALOG
 from patient_digital_twin.quality import repair
-from patient_digital_twin.texturing import default_texture_reference
+from patient_digital_twin.texturing import _trellis, default_texture_reference
 from patient_digital_twin.texturing._trellis import match_tile_palette
 from PIL import Image
 from pxr import Usd, UsdGeom
@@ -138,7 +139,7 @@ def test_texture_cache_and_palette_matching(tmp_path, monkeypatch):
     assert np.all(actual[0, 0] < actual[4, 4])
 
 
-def test_packaged_texture_defaults():
+def test_packaged_texture_defaults(tmp_path, monkeypatch):
     for name in (*CATALOG, 'bladder', 'left kidney', 'right kidney'):
         default_texture_reference(name).validate()
     assert default_texture_reference('colon').image.name == 'colon.png'
@@ -147,12 +148,34 @@ def test_packaged_texture_defaults():
         default_texture_reference('lung_fake')
 
     directory = default_texture_reference('heart').image.parent
+    sources_doc = (directory / 'SOURCES.md').read_text(encoding='utf-8')
+    for png in directory.glob('*.png'):
+        assert f'`{png.name}`' in sources_doc
     records = json.loads((directory / 'defaults.json').read_text())
     assigned = [organ for names in records.values() for organ in names]
     assert len(assigned) == len(set(assigned)) and set(assigned) <= CATALOG.keys()
     for tile in records:
         with Image.open(directory / f'{tile}.png') as img:
             assert img.width == img.height
+
+    lfs_pointer = tmp_path / 'pointer.png'
+    lfs_pointer.write_bytes(b'version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 12\n')
+    with pytest.raises(ValueError, match='Git LFS pointer'):
+        TextureReference.load(lfs_pointer)
+
+    seen_revisions = {}
+    hf_stub = SimpleNamespace(
+        hf_hub_download=lambda repo, filename, *, revision=None: seen_revisions.setdefault(repo, revision),
+        try_to_load_from_cache=lambda repo, name, *, revision=None: (
+            None if revision == _trellis.MODEL_REVISIONS[repo] else pytest.fail(repo)
+        ),
+    )
+    monkeypatch.setitem(sys.modules, 'huggingface_hub', hf_stub)
+    monkeypatch.setitem(sys.modules, 'huggingface_hub.utils', SimpleNamespace(GatedRepoError=RuntimeError))
+    _trellis.require_model_access()
+    identity = _trellis.cache_identity(tmp_path)
+    assert seen_revisions == _trellis.MODEL_REVISIONS == identity['revisions']
+    assert all(len(sha) == 40 for sha in seen_revisions.values())
 
 
 def test_persistent_texture_worker_protocol_and_crash_diagnostics(tmp_path, monkeypatch):

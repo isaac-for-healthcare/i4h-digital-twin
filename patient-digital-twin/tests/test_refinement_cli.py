@@ -27,7 +27,8 @@ def _parse(flags):
     return pop_refinement_workflow(vars(parser.parse_args(flags)))
 
 
-def test_refinement_cli_options_and_overrides(tmp_path):
+def test_refinement_cli_options_and_overrides(tmp_path, monkeypatch):
+    monkeypatch.delenv('I4H_ALLOW_BLENDER_CODE', raising=False)
     assert _parse([]) is None
     assert _parse(['--no-cleanup']).cleanup is None
 
@@ -38,6 +39,7 @@ def test_refinement_cli_options_and_overrides(tmp_path):
 
     run = _parse([
         '--agent-task', 'complete', '--anatomy-reference', f'colon={ref_glb}',
+        '--allow-blender-code',
         '--texture', f'liver={tile}', '--no-default-textures',
         '--texture-size', '1024', '--no-match-reference-color',
         '--smoothing-iterations', '40', '--workspace', str(tmp_path / 'work'),
@@ -47,6 +49,7 @@ def test_refinement_cli_options_and_overrides(tmp_path):
     assert run.texture_options.texture_size == 1024 and not run.texture_options.match_reference_color
     assert run.cleanup.smoothing_iterations == 40
 
+    monkeypatch.setenv('I4H_ALLOW_BLENDER_CODE', '1')
     by_id = _parse(['--agent-task', 'repair', '--anatomy-reference', 'colon=voxel-man-colon-male-15882019'])
     assert by_id.agent.anatomy_references == {'colon': 'voxel-man-colon-male-15882019'}
     assert _parse(['--agent-task', 'refine', '--agent-target', 'liver']).cleanup is None
@@ -54,6 +57,7 @@ def test_refinement_cli_options_and_overrides(tmp_path):
 
 @pytest.mark.parametrize(('flags', 'message'), [
     (['--agent-model', 'gpt-6.1-terra'], '--agent-prompt'),
+    (['--agent-prompt', 'Edit'], 'allow-blender-code'),
     (['--no-cleanup', '--smoothing-iterations', '1'], '--no-cleanup'),
     (['--agent-prompt', 'Edit', '--budget-usd', '2'], 'Codex uses'),
     (['--agent-backend', 'claude', '--agent-prompt', 'Edit', '--token-budget', '1000'], 'token_budget applies to Codex'),
@@ -63,15 +67,21 @@ def test_refinement_cli_options_and_overrides(tmp_path):
     (['--agent-task', 'texture', '--agent-target', 'liver', '--cleanup'], 'cannot request geometry cleanup'),
     (['--agent-task', 'texture', '--agent-target', 'liver', '--default-textures'], 'overwrite'),
 ])
-def test_invalid_cli_combinations_fail_before_inference(flags, message):
+def test_invalid_cli_combinations_fail_before_inference(flags, message, monkeypatch):
+    monkeypatch.delenv('I4H_ALLOW_BLENDER_CODE', raising=False)
     with pytest.raises(ValueError, match=message):
         _parse(flags)
 
 
 def test_top_level_and_agent_cli_validation_and_resume(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv('I4H_ALLOW_BLENDER_CODE', raising=False)
     monkeypatch.setattr(texturing.importlib.util, 'find_spec', lambda name: None)
     with pytest.raises(ImportError, match='setup texture'):
         TextureRuntime()
+
+    with pytest.raises(SystemExit) as no_opt_in:
+        agent_cli.main(['--backend', 'codex', '--input', str(tmp_path / 'in.usdc'), '--output', str(tmp_path / 'out'), 'Edit.'])
+    assert no_opt_in.value.code == 2 and '--allow-blender-code' in capsys.readouterr().err
 
     with pytest.raises(SystemExit) as bad_flag:
         agent_cli.main([
@@ -79,6 +89,7 @@ def test_top_level_and_agent_cli_validation_and_resume(tmp_path, monkeypatch, ca
             '--output', str(tmp_path / 'out'), '--max-turns', '10', 'Edit.',
         ])
     assert bad_flag.value.code == 2
+    capsys.readouterr()
 
     calls = []
     monkeypatch.setattr(

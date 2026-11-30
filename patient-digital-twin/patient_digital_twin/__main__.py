@@ -223,6 +223,7 @@ _RESUME_SESSION_FLAGS = {
     'budget_usd': 'budget_usd',
     'token_budget': 'token_budget',
     'max_repairs': 'max_repairs',
+    'allow_blender_code': 'allow_blender_code',
 }
 
 
@@ -243,6 +244,8 @@ def _resume_parser() -> argparse.ArgumentParser:
     resume.add_argument('--budget-usd', type=float)
     resume.add_argument('--token-budget', type=int)
     resume.add_argument('--max-repairs', type=int)
+    resume.add_argument('--allow-blender-code', action='store_true', default=None,
+                        help='Permit unsandboxed Python in Blender')
     resume.add_argument('prompt', nargs='?', help='Optional recovery instructions for a resumed agent edit')
     return resume
 

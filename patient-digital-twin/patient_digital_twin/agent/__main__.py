@@ -17,12 +17,14 @@ from pathlib import Path
 from ..references import parse_references
 from ..workflow import PatientWorkflow
 from . import (
+    ALLOW_BLENDER_CODE_ENV,
     BACKENDS,
     BLENDER_MODES,
     DEFAULT_CODEX_EFFORT,
     DEFAULT_CODEX_MODEL,
     AgentOptions,
     SessionOptions,
+    require_blender_code,
     session,
 )
 from .assets import AssetValidationError, finalize, load_workspace
@@ -33,7 +35,8 @@ from .prompts import TASKS
 _SESSION_FLAGS = {'backend': 'backend', 'model': 'model', 'effort': 'effort', 'blender_mode': 'blender_mode',
                   'timeout': 'timeout_s',
                   'max_turns': 'max_turns', 'budget_usd': 'budget_usd', 'token_budget': 'token_budget',
-                  'max_repairs': 'max_repairs'}
+                  'max_repairs': 'max_repairs',
+                  'allow_blender_code': 'allow_blender_code'}
 
 
 def parser(command: str = 'edit') -> argparse.ArgumentParser:
@@ -60,6 +63,8 @@ def parser(command: str = 'edit') -> argparse.ArgumentParser:
         parser.add_argument('--token-budget', type=int,
                             help=f'Codex native token budget, default {DEFAULT_CODEX_TOKEN_BUDGET}')
         parser.add_argument('--max-repairs', type=int, help='Validation repair attempts, default 2; 0 disables')
+        parser.add_argument('--allow-blender-code', action='store_true', default=None,
+                            help=f'Permit unsandboxed Python in Blender (or set {ALLOW_BLENDER_CODE_ENV}=1)')
         parser.add_argument('prompt', nargs='?', help='Task instructions; for resume, recovery instructions')
     if command == 'edit':
         parser.add_argument('--agent-task', choices=TASKS)
@@ -98,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
                                 anatomy_references=parse_references(args.anatomy_reference),
                                 include_major_branches=args.include_major_branches, **limits)
                    if command == 'edit' else SessionOptions(**limits))
+        if command != 'finalize':
+            require_blender_code(options)
     except ValueError as error:
         cli.error(str(error))
     mcp = json.loads(args.mcp_config.read_text()) if args.mcp_config else None

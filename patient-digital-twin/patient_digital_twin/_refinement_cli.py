@@ -7,11 +7,13 @@ import argparse
 from pathlib import Path
 
 from .agent import (
+    ALLOW_BLENDER_CODE_ENV,
     BACKENDS,
     BLENDER_MODES,
     DEFAULT_CODEX_EFFORT,
     DEFAULT_CODEX_MODEL,
     AgentOptions,
+    require_blender_code,
 )
 from .agent.prompts import TASKS
 from .references import load_catalog, parse_references
@@ -23,7 +25,8 @@ from .workflow import PatientWorkflow
 _FIELDS = (
     'cleanup', 'smoothing_iterations', 'smoothing_pass_band', 'hole_radius_mm', 'agent_task', 'agent_target', 'agent_prompt', 'agent_backend', 'agent_model', 'agent_effort',
     'agent_timeout', 'token_budget', 'budget_usd', 'max_turns', 'max_repairs', 'blender_mode',
-    'anatomy_reference', 'include_major_branches', 'texture', 'texture_timeout',
+    'anatomy_reference', 'include_major_branches', 'allow_blender_code',
+    'texture', 'texture_timeout',
     'default_textures', 'missing_texture', 'texture_seed', 'texture_resolution', 'texture_size',
     'texture_steps', 'texture_roughness', 'match_reference_color', 'workspace',
 )
@@ -54,6 +57,8 @@ def add_refinement_arguments(parser: argparse.ArgumentParser) -> None:
                        help='Catalog ID or local .glb path')
     agent.add_argument('--major-branching', dest='include_major_branches', action='store_true', default=False,
                        help='Include reference-covered major vessel branches (off by default)')
+    agent.add_argument('--allow-blender-code', action='store_true', default=False,
+                       help=f'Permit unsandboxed Python in Blender (or set {ALLOW_BLENDER_CODE_ENV}=1)')
     texture = parser.add_argument_group('Optional CUDA texture generation')
     texture.add_argument('--texture', action='append', metavar='ORGAN=IMAGE_PATH',
                          help='Override an organ tile image; repeat for more organs')
@@ -82,6 +87,7 @@ def pop_refinement_workflow(options: dict) -> PatientWorkflow | None:
         'agent_timeout': 'timeout_s', 'token_budget': 'token_budget', 'budget_usd': 'budget_usd',
         'max_turns': 'max_turns', 'max_repairs': 'max_repairs', 'blender_mode': 'blender_mode',
         'include_major_branches': 'include_major_branches',
+        'allow_blender_code': 'allow_blender_code',
     }
     agent_values = {field: values[key] for key, field in agent_fields.items() if values[key] is not None}
     if (agent_values or values['anatomy_reference']) and not (values['agent_prompt'] or values['agent_task']):
@@ -126,9 +132,12 @@ def pop_refinement_workflow(options: dict) -> PatientWorkflow | None:
         field: values[key] for key, field in texture_fields.items() if values[key] is not None
     })
     policy = {key: values[key] for key in ('default_textures', 'missing_texture') if values[key] is not None}
+    agent = AgentOptions(**agent_values) if agent_values else None
+    if agent is not None:
+        require_blender_code(agent)
     return PatientWorkflow(
         cleanup=None if skip_cleanup else CleanupOptions(**cleanup_values),
-        agent=AgentOptions(**agent_values) if agent_values else None,
+        agent=agent,
         textures=textures,
         texture_runtime=runtime,
         texture_options=texture_options,

@@ -15,9 +15,10 @@ Enabled by default (`CleanupOptions`, `prepare_surface`); pass `--no-cleanup` / 
 
 ## Texture generation
 
-- `--default-textures` applies packaged tiles from `data/textures/` via TRELLIS.2 (organs without a default keep their existing material unless `--missing-texture error` is set).
+- `--default-textures` applies packaged synthetic tiles from [`data/textures/`](../patient_digital_twin/data/textures/SOURCES.md) (Apache-2.0, no patient imagery; Git LFS must be fetched) via TRELLIS.2; organs without a default keep their existing material unless `--missing-texture error` is set.
 - `--texture ORGAN=IMAGE.png` overrides an organ with any square image file.
 - Vertices and triangles stay unchanged; UVs are stored per corner (`faceVarying` `st`).
+- Generated PBR textures are synthesized by [`microsoft/TRELLIS.2-4B`](https://huggingface.co/microsoft/TRELLIS.2-4B) (MIT) conditioned with [`facebook/dinov3-vitl16-pretrain-lvd1689m`](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m) (gated Meta DINOv3 License); redistributing generated textures must comply with both upstream model licenses.
 
 ## Agent editing
 
@@ -25,7 +26,7 @@ Drives [Blender MCP](https://github.com/ahujasid/blender-mcp) (2.3.0) with Claud
 
 ### Security
 
-`execute_blender_code` runs agent-written Python inside Blender as your user (your files, network, and processes) with auto-approval.
+`execute_blender_code` runs agent-written Python inside Blender as your user (your files, network, and processes) with auto-approval. Opt in via `--allow-blender-code`, `I4H_ALLOW_BLENDER_CODE=1`, or `allow_blender_code=True` (an explicit argument overrides the environment variable).
 
 - Codex's sandbox applies only to Codex's own tools, not Blender; Claude has only the Blender tools.
 - Prompts, references, and patient assets all influence generated code — run only on trusted inputs, ideally in a dedicated user, container, or VM.
@@ -51,13 +52,15 @@ Pass `--agent-task` (`complete`, `repair`, `refine`, `texture`) + `--agent-targe
 
 ```bash
 patient-digital-twin-agent finalize --workspace output/.asset-edit-xxxxx --output recovered
-patient-digital-twin-agent resume --workspace output/.asset-edit-xxxxx \
+I4H_ALLOW_BLENDER_CODE=1 patient-digital-twin-agent resume --workspace output/.asset-edit-xxxxx \
   --output repaired --backend codex 'Close the open gap on the aorta.'
 ```
 
 ## Examples
 
 ```bash
+export I4H_ALLOW_BLENDER_CODE=1  # or pass --allow-blender-code per command
+
 # Cleanup + agent refine + default textures
 patient-digital-twin --source nvsegment --input ct.nii.gz \
   --classes liver gallbladder colon aorta --format bundle \
