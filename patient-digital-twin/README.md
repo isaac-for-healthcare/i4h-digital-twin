@@ -238,7 +238,10 @@ replay(recipe, "dicom/", "reproduced_ct")
 
 This writes `volume.npy` in HU plus one `volume.yaml` containing conversion options,
 source file hashes, affines, units, output hash, and implementation versions.
-Replay verifies those inputs and versions. Irregular slices and enhanced multi-frame
+Replay verifies the recorded inputs (source file hashes, geometry) and the output hash, which is the
+reproducibility criterion. A different installed library version only warns (`Replaying with different
+implementation (recorded, current)`) and the replay goes on; the error names the versions if the output
+then differs. Irregular slices and enhanced multi-frame
 DICOM require an explicit conversion before using this regular-grid reader.
 
 ## Start from CT or generate a patient
