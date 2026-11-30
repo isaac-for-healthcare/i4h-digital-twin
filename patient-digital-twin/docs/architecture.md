@@ -14,15 +14,24 @@ walkthrough see the [quickstart](../README.md); for the exported USD layout see 
 | [`body.py`](../patient_digital_twin/body.py) | `HumanBody`, `ImagingVolume` | `anatomy`, `geometry`, `scan_volume` (and `export` on demand) |
 | [`importers.py`](../patient_digital_twin/importers.py) | `SegmentationImporter`, `NVSegmentImporter`, `NVGenerateImporter`, `SimpleImporter` | `anatomy`, `geometry`, `scan_volume` |
 | [`geometry.py`](../patient_digital_twin/geometry.py) | `CenterlineGraph`, transforms, `mask_to_mesh`, `voxelize_mesh`, centerline extraction | NumPy, scikit-image, SciPy, VTK (lazy) |
-| [`export.py`](../patient_digital_twin/export.py) | `export_to_usd`, `export_patient_twin`, `write_artifacts`, `vessel_regions` | `geometry`, `quality`, `vessels`, OpenUSD (lazy) |
+| [`export.py`](../patient_digital_twin/export.py) | `export_to_usd`, `export_patient_twin`, `write_artifacts`, `vessel_regions`, and `vessel_label_volume` / `write_vessel_artifacts` (shared with the asset editor) | `geometry`, `quality`, `vessels`, OpenUSD (lazy) |
 | [`vessels.py`](../patient_digital_twin/vessels.py) | `VESSEL_STIFFNESS`, `vessel_stiffness`, `circulation`, `SOURCES` | none |
 | [`quality.py`](../patient_digital_twin/quality.py) | `repair_mesh`, `bridge_label_gaps`, `repair` (the pre-export quality check) | NumPy, SciPy |
 | [`scan_volume.py`](../patient_digital_twin/scan_volume.py) | `ScanVolume`, `Conversion`, NIfTI/DICOM readers, `export_ct`, `replay` | NumPy, PyYAML, nibabel/SimpleITK (lazy) |
 | [`__main__.py`](../patient_digital_twin/__main__.py) | `run_pipeline`, the `python -m patient_digital_twin` CLI | `importers`, `body`, `scan_volume` |
+| [`workflow.py`](../patient_digital_twin/workflow.py) | `PatientWorkflow`: mesh repair, cleanup, optional agent edit and texturing around the exporters, resumable from a checkpoint | `quality`, `surface`, `texturing`, `agent`, `export` |
+| [`surface.py`](../patient_digital_twin/surface.py) | `CleanupOptions`, `prepare_surface` | `geometry`, VTK and trimesh (lazy) |
+| [`references.py`](../patient_digital_twin/references.py) | Anatomy reference catalog and local GLB resolution: `resolve_references`, `load_references` | `anatomy`, reference downloads |
+| [`texturing/`](../patient_digital_twin/texturing/__init__.py) | `TextureReference` tiles, `texture_mesh`, and the TRELLIS.2 worker process | `anatomy`, `geometry` |
+| [`agent/`](../patient_digital_twin/agent/__init__.py) | `AgentOptions` and `SessionOptions`; `session` runs one Blender session, `backends` the Claude/Codex loop, `assets` the USD handoff, `completion` reference/CT prep and geometry checks, `prompts` agent instructions, `runtime` the Blender process | `references`, OpenUSD, MCP and agent SDKs (lazy) |
+| [`setup.py`](../patient_digital_twin/setup.py) | `patient-digital-twin setup editing` and `setup texture` | `agent.runtime`, `_texture_setup` |
 
 `scan_volume.py` re-exports `xray_simulator.scan_volume`; edit the implementation in sensor-simulation.
 Heavy optional dependencies (OpenUSD, VTK, MONAI/PyTorch, SimpleITK, trimesh) are imported
 only inside the functions that need them, so `import patient_digital_twin` stays light.
+
+See [refinement and agent editing](refinement.md) for surface cleanup, texturing, and
+Blender MCP editing with Claude or Codex.
 
 ## Key classes
 
@@ -87,8 +96,8 @@ classDiagram
   `local_to_world` is its current pose, which applications may change. Setting
   `enabled = False` hides the public `vertices`/`faces` without deleting `mesh`.
 - **`AnatomyCollection`** owns structures by canonical name and remembers where they came
-  from: `body_to_imaging` (body frame to the source image's RAS meters) and, for label
-  imports, the source label volume used later to build vessel masks on the CT grid.
+  from: `body_to_imaging` (body frame to the source image's RAS meters). Vessel masks on
+  the CT grid are rebuilt from the meshes at export.
   The `CATALOG` assigns each canonical name a `Kind` and its `System` memberships,
   which drive `select` and `set_system_enabled`.
 - **`HumanBody`** is the object applications use. It holds the anatomy and, once CT is
@@ -130,7 +139,7 @@ flowchart LR
    to upstream inference, and keeps the paired `ct_scan` and `label_image`; it is tested
    against upstream `NV_GENERATE_COMMIT`. `SimpleImporter` loads meshes as-is.
 2. **Attach CT (optional).** `attach_scan` keeps the scan's native array order, frame
-   (RAS or LPS), and units; no resampling happens anywhere in the package.
+   (RAS or LPS), and units; attachment does not resample. Explicit scan-volume conversion can request resampling.
 3. **Topology (optional).** `extract_topology` voxelizes each vessel/airway mesh on a
    grid in its local frame and skeletonizes it, storing a `CenterlineGraph` on the
    structure.

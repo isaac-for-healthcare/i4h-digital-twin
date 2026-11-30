@@ -32,11 +32,17 @@ import nibabel as nib
 import numpy as np
 from nibabel.filebasedimages import ImageFileError
 
+from . import scan_volume
+from ._refinement_cli import add_refinement_arguments, pop_refinement_workflow
+from .agent import BACKENDS, BLENDER_MODES, AssetValidationError
 from .anatomy import CATALOG, canonical_name, is_vessel
 from .body import HumanBody
 from .export import USD_SUFFIXES
+from .geometry import CENTERLINE_SPACING_M
 from .importers import NVGenerateImporter, NVSegmentImporter
 from .scan_volume import ScanVolume
+from .setup import main as setup_main
+from .workflow import PatientWorkflow
 
 
 def class_names(values: str | Iterable[str]) -> tuple[str, ...]:
@@ -73,8 +79,6 @@ def demographic(text: str) -> tuple[str, str | float]:
 
 def _load_scan(input: Path, series_uid: str | None) -> ScanVolume:
     """Read a DICOM directory (LPS mm), ``volume.yaml`` artifact, or NIfTI as a native ScanVolume."""
-    from . import scan_volume
-
     if input.is_dir():
         conversion = scan_volume.Conversion(world_frame="LPS", world_unit="mm")
         return scan_volume.from_dicom(input, series_uid=series_uid, conversion=conversion)
@@ -95,26 +99,27 @@ def run_pipeline(
     modality: str = "CT",
     bundle_root: str | Path | None = None,
     source_root: str | Path | None = None,
-    python_executable: str | Path | None = None,
-    centerline_spacing_mm: float = 1.5,
+    centerline_spacing_mm: float = CENTERLINE_SPACING_M * 1000,
     series_uid: str | None = None,
     demographics: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
     seed: int | None = None,
+    workflow: PatientWorkflow | None = None,
 ) -> Path:
     """Run NV-Segment or NV-Generate and export only the requested anatomy.
 
     Args:
         source: ``"nvsegment"`` (requires ``input``) or ``"nvgenerate"`` (no ``input``).
-        classes: Catalog class names; every one must get a mesh or ``ValueError`` is raised.
+        classes: Catalog class names, or "all" for every detected supported structure.
         output: New ``.usd/.usda/.usdc`` file for ``format="usd"``, or new directory for ``"bundle"``.
         input: CT/MR NIfTI, DICOM CT directory, or ``volume.yaml``.
         format: ``"usd"`` or ``"bundle"`` (bundle needs CT and at least one vessel class).
         modality: ``"CT"`` or ``"MR"`` (MR is USD-only, without embedded imaging).
-        bundle_root / source_root / python_executable: backend checkout and optional interpreter.
+        bundle_root / source_root: backend model checkouts; workers use the active Python.
         centerline_spacing_mm: Voxel size for vessel centerline extraction.
         series_uid: DICOM series to use when a directory contains several.
         demographics / seed: nvgenerate only. Patient characteristics such as
             ``{"age": 55, "sex": "F", "bmi": 31}`` (see ``NVGenerateImporter``) and a fixed seed.
+        workflow: Optional ``PatientWorkflow`` that refines the body and writes the output instead.
 
     Returns:
         The written USD path, or the bundle's ``patient_twin.yaml``.
@@ -123,7 +128,9 @@ def run_pipeline(
         ``run_pipeline(source="nvsegment", input="ct.nii.gz", classes=["aorta"], bundle_root=root,
         format="bundle", output="out")``
     """
-    names, modality = class_names(classes), modality.upper()
+    values = [classes] if isinstance(classes, str) else list(classes)
+    all_classes = values == ['all']
+    names, modality = (() if all_classes else class_names(values)), modality.upper()
     vessel_names = tuple(n for n in names if is_vessel(n))
     output = Path(output).expanduser().resolve()
     for failed, message in (
@@ -133,7 +140,7 @@ def run_pipeline(
         (not np.isfinite(centerline_spacing_mm) or centerline_spacing_mm <= 0,
          "centerline_spacing_mm must be finite and positive"),
         (format == "bundle" and modality != "CT", "bundle output requires CT in Hounsfield units"),
-        (format == "bundle" and not vessel_names, "bundle output requires at least one vessel class"),
+        (format == "bundle" and not all_classes and not vessel_names, "bundle output requires at least one vessel class"),
         (format == "usd" and output.suffix.lower() not in USD_SUFFIXES,
          "USD output must end with .usd, .usda or .usdc"),
         (source == "nvsegment" and input is None,
@@ -155,19 +162,29 @@ def run_pipeline(
         image = nib.Nifti1Image(scan.values_kji.transpose(2, 1, 0), scan.ijk_to_ras_m)
         image.header.set_xyzt_units("meter")
         segmenter = NVSegmentImporter(image, bundle_root=bundle_root, modality=modality,
-                                      python_executable=python_executable)
-        anatomy = segmenter.to_anatomy_collection(names=names)
+                                      python_executable=sys.executable)
+        anatomy = segmenter.to_anatomy_collection(names=None if all_classes else names)
         scan, source_path = (scan, str(input_path)) if modality == "CT" else (None, None)
     else:
-        generator = NVGenerateImporter(source_root=source_root, python_executable=python_executable,
+        generator = NVGenerateImporter(source_root=source_root, python_executable=sys.executable,
                                        demographics=None if demographics is None else dict(demographics), seed=seed)
-        anatomy = generator.to_anatomy_collection(names=names)
+        anatomy = generator.to_anatomy_collection(names=None if all_classes else names)
         scan = generator.ct_scan
+    if all_classes:
+        names = tuple(n for n, structure in anatomy.structures.items() if not structure.is_empty)
+        if not names:
+            raise ValueError('No supported structures found in the model output')
+        # Whole-patient selection does not request vessel navigation.
+        anatomy.structures = {n: anatomy.structures[n] for n in names}
     if absent := [n for n in names if n not in anatomy.structures or anatomy.structures[n].is_empty]:
         raise ValueError(f"Requested classes have no mesh in the model output: {absent}")
     body = HumanBody(anatomy)
     if scan is not None:
         body.attach_scan(scan, source_path=source_path)
+    if workflow is not None:
+        return workflow.run(body, output, format=format, vessel_names=vessel_names,
+                            centerline_spacing_mm=centerline_spacing_mm,
+                            ct_exterior=format == 'bundle')
     if missing := [n for n in vessel_names if body.anatomy.structures[n].centerline is None]:
         body.extract_topology(names=missing, spacing_m=centerline_spacing_mm * 0.001)
     if format == "bundle":
@@ -176,37 +193,98 @@ def run_pipeline(
 
 
 def parser() -> argparse.ArgumentParser:
-    """Build the CLI parser; ``vars(parser().parse_args())`` matches ``run_pipeline``'s keywords."""
-    result = argparse.ArgumentParser(description=__doc__)
+    """Build importer, exporter, and optional refinement argument groups."""
+    result = argparse.ArgumentParser(description=__doc__,
+        epilog='Prepare editing: patient-digital-twin setup. Resume: patient-digital-twin resume --workspace RUN_DIRECTORY')
     result.add_argument("--source", required=True, choices=("nvgenerate", "nvsegment"))
     result.add_argument("--input", type=Path, help="CT/MR NIfTI, DICOM CT directory, or volume.yaml (nvsegment)")
-    result.add_argument("--classes", nargs="+", required=True, help="Named anatomy classes (spaces or commas)")
+    result.add_argument("--classes", nargs="+", required=True, help="Named anatomy classes (spaces or commas), or all detected supported structures")
     result.add_argument("--output", type=Path, required=True)
     result.add_argument("--series-uid", help="DICOM series to select when a directory contains several")
     result.add_argument("--format", choices=("usd", "bundle"), default="usd")
     result.add_argument("--modality", choices=("CT", "MR"), default="CT")
     result.add_argument("--bundle-root", type=Path, help="Inner NV-Segment-CTMR bundle directory")
     result.add_argument("--source-root", type=Path, help="NV-Generate-CTMR checkout")
-    result.add_argument("--python", dest="python_executable", help="Python interpreter for model inference")
-    result.add_argument("--centerline-spacing-mm", type=float, default=1.5)
+    result.add_argument("--centerline-spacing-mm", type=float, default=CENTERLINE_SPACING_M * 1000)
     result.add_argument("--demographics", nargs="+", type=demographic, metavar="KEY=VALUE",
                         help="nvgenerate: patient characteristics, e.g. age=55 sex=F bmi=31 (bmi or weight)")
     result.add_argument("--seed", type=int, help="nvgenerate: fixed generation seed (default: random)")
+    add_refinement_arguments(result)
     return result
+
+
+_RESUME_SESSION_FLAGS = {
+    'backend': 'backend',
+    'model': 'model',
+    'effort': 'effort',
+    'blender_mode': 'blender_mode',
+    'timeout': 'timeout_s',
+    'max_turns': 'max_turns',
+    'budget_usd': 'budget_usd',
+    'token_budget': 'token_budget',
+    'max_repairs': 'max_repairs',
+    'allow_blender_code': 'allow_blender_code',
+}
+
+
+def _resume_parser() -> argparse.ArgumentParser:
+    resume = argparse.ArgumentParser(
+        prog='patient-digital-twin resume',
+        description='Resume the full patient pipeline from its checkpoint',
+    )
+    resume.add_argument('--workspace', type=Path, required=True)
+    resume.add_argument('--output', type=Path)
+    resume.add_argument('--edited-asset', type=Path, help='Already published editor USD to continue from')
+    resume.add_argument('--backend', choices=BACKENDS)
+    resume.add_argument('--model')
+    resume.add_argument('--effort')
+    resume.add_argument('--blender-mode', choices=BLENDER_MODES)
+    resume.add_argument('--timeout', type=float)
+    resume.add_argument('--max-turns', type=int)
+    resume.add_argument('--budget-usd', type=float)
+    resume.add_argument('--token-budget', type=int)
+    resume.add_argument('--max-repairs', type=int)
+    resume.add_argument('--allow-blender-code', action='store_true', default=None,
+                        help='Permit unsandboxed Python in Blender')
+    resume.add_argument('prompt', nargs='?', help='Optional recovery instructions for a resumed agent edit')
+    return resume
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point: run the pipeline and print the output path.
 
+    ``setup`` and ``resume`` subcommands prepare editing and continue a refinement run.
     Option errors exit with status 2 (argparse). An input image that cannot be read, such as an
     un-fetched Git LFS pointer, ends in one ``error:`` line and status 1 instead of a traceback.
     """
-    cli = parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'setup':
+        return setup_main(argv[1:])
+    resuming = bool(argv and argv[0] == 'resume')
+    cli = _resume_parser() if resuming else parser()
     try:
-        result = run_pipeline(**vars(cli.parse_args(argv)))
+        if resuming:
+            args = cli.parse_args(argv[1:])
+            overrides = {
+                field: getattr(args, flag)
+                for flag, field in _RESUME_SESSION_FLAGS.items()
+                if getattr(args, flag) is not None
+            }
+            if args.prompt:
+                overrides['prompt'] = args.prompt
+            result = PatientWorkflow.resume(
+                args.workspace, output=args.output, edited_asset=args.edited_asset, agent_overrides=overrides
+            )
+        else:
+            options = vars(cli.parse_args(argv))
+            workflow = pop_refinement_workflow(options)
+            result = run_pipeline(**options, workflow=workflow)
     except ImageFileError as exc:
         print(f"error: cannot read the input image: {exc} (a Git LFS pointer or an interrupted download?)",
               file=sys.stderr)
+        return 1
+    except AssetValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
     except (ValueError, FileNotFoundError, FileExistsError, ImportError) as exc:
         cli.error(str(exc))
