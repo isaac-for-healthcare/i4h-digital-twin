@@ -17,7 +17,7 @@ Main contents:
   ``local_to_body`` (imported placement) and ``local_to_world`` (current pose), an
   ``enabled`` flag that hides geometry without deleting it, and an optional centerline.
 - ``AnatomyCollection``: ``structures`` keyed by name, the source registration
-  ``body_to_imaging``, the source label volume (for scan-grid vessel masks), plus
+  ``body_to_imaging``, plus
   ``select`` and the ``set_*_enabled`` visibility controls. Importers return one of these;
   ``HumanBody`` (in ``body.py``) wraps it.
 
@@ -156,11 +156,26 @@ def canonical_name(raw: str) -> str:
 
 
 @dataclass
+class SurfaceMaterial:
+    """Opaque tissue PBR maps; color is sRGB, roughness is linear grayscale."""
+
+    base_color: str
+    roughness_map: str
+    roughness: float = 0.35
+
+
+@dataclass
 class MeshGeometry:
-    """Stored local XYZ-meter vertices (N, 3) and triangle indices (F, 3), kept while disabled."""
+    """Stored local XYZ-meter vertices (N, 3) and triangle indices (F, 3), kept while disabled.
+
+    A textured mesh adds one texture coordinate per triangle corner (``uv``, shape (F, 3, 2))
+    and its ``material``. Texture seams therefore never duplicate vertices.
+    """
 
     vertices: np.ndarray | None = field(default=None, repr=False)
     faces: np.ndarray | None = field(default=None, repr=False)
+    uv: np.ndarray | None = field(default=None, repr=False)
+    material: SurfaceMaterial | None = None
 
 
 class AnatomicalStructure:
@@ -215,6 +230,7 @@ class AnatomicalStructure:
     @vertices.setter
     def vertices(self, value: np.ndarray | None) -> None:
         self.mesh.vertices, self.centerline = value, None
+        self.mesh.uv = self.mesh.material = None
 
     @property
     def faces(self) -> np.ndarray | None:
@@ -224,6 +240,7 @@ class AnatomicalStructure:
     @faces.setter
     def faces(self, value: np.ndarray | None) -> None:
         self.mesh.faces, self.centerline = value, None
+        self.mesh.uv = self.mesh.material = None
 
     @property
     def body_vertices(self) -> np.ndarray | None:

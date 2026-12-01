@@ -31,7 +31,12 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from .anatomy import AnatomicalStructure, AnatomyCollection, Kind, is_vessel
-from .geometry import CenterlineGraph, extract_centerlines, rigid_transform
+from .geometry import (
+    CENTERLINE_SPACING_M,
+    CenterlineGraph,
+    mesh_centerline,
+    rigid_transform,
+)
 from .quality import DEFAULT_MAX_GAP_M
 from .scan_volume import ScanVolume, from_array
 
@@ -176,7 +181,7 @@ class HumanBody:
         )
 
     def extract_topology(
-        self, *, names: Iterable[str] | None = None, spacing_m: float = 0.0015
+        self, *, names: Iterable[str] | None = None, spacing_m: float = CENTERLINE_SPACING_M
     ) -> dict[str, CenterlineGraph]:
         """Compute and store centerlines for vessel and airway meshes (including disabled ones).
 
@@ -202,13 +207,8 @@ class HumanBody:
             tubular = is_vessel(name, structure.kind) or structure.kind == Kind.AIRWAY
             if name not in selected or not tubular or vertices is None or faces is None:
                 continue
-            origin = vertices.min(0) - 2 * spacing_m
-            shape = np.ceil((vertices.max(0) - origin) / spacing_m).astype(int) + 3
             try:
-                results[name] = extract_centerlines(
-                    vertices, faces, shape_zyx=(int(shape[2]), int(shape[1]), int(shape[0])),
-                    spacing_zyx_m=(spacing_m,) * 3, origin_xyz_m=origin,
-                )
+                results[name] = mesh_centerline(vertices, faces, spacing_m)
             except ImportError:
                 raise
             except Exception as exc:

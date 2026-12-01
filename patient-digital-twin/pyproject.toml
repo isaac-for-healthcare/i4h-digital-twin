@@ -16,15 +16,53 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Extras build on each other through this package's own name, so each requirement is declared once.
+# OpenUSD: usd-core has no Linux aarch64 wheel; usd-exchange provides pxr there.
+usd = [
+  "usd-core>=24.3; sys_platform != 'linux' or platform_machine != 'aarch64'",
+  "usd-exchange>=2.2; sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
+# USD export, centerlines and mesh cleanup.
+pipeline = ["patient-digital-twin[usd]", "vtk", "scipy>=1.10", "trimesh"]
 dicom = ["SimpleITK>=2.3.0"]
 nvsegment = ["torch>=2.4", "monai>=1.5", "pytorch-ignite>=0.5", "fire>=0.6", "einops>=0.7", "huggingface_hub>=0.20", "matplotlib>=3.7", "tqdm>=4.65", "scipy>=1.10"]
 nvgenerate = ["torch>=2.4", "monai>=1.5", "einops>=0.7", "huggingface_hub>=0.20", "matplotlib>=3.7", "tqdm>=4.65", "fire>=0.5", "tensorboard>=2.14", "scipy>=1.10"]
-pipeline = ["usd-core>=24.3; sys_platform != 'linux' or platform_machine != 'aarch64'", "usd-exchange>=2.2; sys_platform == 'linux' and platform_machine == 'aarch64'", "vtk", "scipy>=1.10"]
-dev = ["pytest>=8.0", "mypy>=1.10", "pydicom>=2.4", "usd-core>=24.3; sys_platform != 'linux' or platform_machine != 'aarch64'", "usd-exchange>=2.2; sys_platform == 'linux' and platform_machine == 'aarch64'", "vtk", "scipy>=1.10", "SimpleITK>=2.3.0", "trimesh"]  # Everything the test suite exercises.
-usd = ["usd-core>=24.3; sys_platform != 'linux' or platform_machine != 'aarch64'", "usd-exchange>=2.2; sys_platform == 'linux' and platform_machine == 'aarch64'"]
+# Agent editing in Blender with either backend.
+editing = [
+  "patient-digital-twin[pipeline]",
+  "Pillow>=10",
+  "mcp>=1.26,<2",
+  "openai-codex>=0.172,<0.173",
+  "claude-agent-sdk>=0.2.154,<0.3",
+]
+# TRELLIS.2 texturing. `patient-digital-twin setup texture` then builds its pinned CUDA extensions.
+texture = [
+  "patient-digital-twin[pipeline]",
+  "Pillow>=10",
+  "torch>=2.4",
+  "torchvision",
+  # Build tools for the CUDA extensions.
+  "setuptools>=68",
+  "wheel",
+  "packaging",
+  "ninja",
+  "psutil",
+  # Imported by TRELLIS.2.
+  "easydict",
+  "opencv-python-headless",
+  "transformers>=4.56,<5",
+  "huggingface_hub",
+  "safetensors",
+  "zstandard",
+  "plyfile",
+  "tqdm",
+]
+# Everything the test suite exercises.
+dev = ["patient-digital-twin[pipeline,dicom]", "Pillow>=10", "pytest>=8.0", "mypy>=1.10", "pydicom>=2.4"]
 
 [project.scripts]
 patient-digital-twin = "patient_digital_twin.__main__:main"
+patient-digital-twin-agent = "patient_digital_twin.agent.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -38,3 +76,6 @@ addopts = "-v --tb=short"
 files = ["patient_digital_twin"]
 ignore_missing_imports = true
 follow_imports = "silent"
+
+[tool.setuptools.package-data]
+patient_digital_twin = ["data/textures/*.json", "data/textures/*.png", "data/textures/SOURCES.md", "data/anatomy/*.json"]

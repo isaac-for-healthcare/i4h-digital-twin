@@ -3,6 +3,7 @@
 
 """Regression against source-path workarounds: use isolated installed imports."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -48,13 +49,34 @@ def test_pipeline_help_uses_installed_package(tmp_path):
     assert "--source" in result.stdout and "--labels" in result.stdout
 
 
+def test_files_run_as_scripts_load_without_the_package(tmp_path):
+    # Blender and the texture worker run these files directly, outside patient_digital_twin.
+    from patient_digital_twin.agent.runtime import STARTUP_SCRIPT
+    from patient_digital_twin.agent.session import WORKER as BLENDER_WORKER
+    from patient_digital_twin.texturing import WORKER as TEXTURE_WORKER
+
+    for script in (STARTUP_SCRIPT, BLENDER_WORKER, TEXTURE_WORKER):
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", f"import runpy; runpy.run_path({str(script)!r}, run_name='standalone')"],
+            cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == 0, f"{script.name}: {result.stderr}"
+
+
 def test_root_package_declares_every_patient_dependency():
-    # The root package ships patient_digital_twin too, so `pip install .` needs its dependencies.
+    # The root package ships patient_digital_twin too, so `pip install .` needs its dependencies,
+    # and its "patient-" extras mirror the module's extras.
     tomllib = pytest.importorskip("tomllib")
     module = Path(__file__).resolve().parents[1]
-
-    def dependencies(path):
-        return set(tomllib.loads(path.read_text(encoding="utf-8"))["project"]["dependencies"])
-
-    missing = dependencies(module / "pyproject.toml") - dependencies(module.parent / "pyproject.toml")
+    patient, aggregate = (tomllib.loads(path.read_text(encoding="utf-8"))["project"]
+                          for path in (module / "pyproject.toml", module.parent / "pyproject.toml"))
+    missing = set(patient["dependencies"]) - set(aggregate["dependencies"])
     assert not missing, f"root pyproject.toml lacks patient-digital-twin dependencies: {sorted(missing)}"
+
+    def aggregate_name(requirement):
+        # patient-digital-twin[a,b] becomes digital-twin[patient-a,patient-b].
+        return re.sub(r"patient-digital-twin\[([^\]]+)\]", lambda match: "digital-twin[" + ",".join(
+            "patient-" + extra for extra in match[1].split(",")) + "]", requirement)
+
+    expected = {("dev" if name == "dev" else "patient-" + name): list(map(aggregate_name, requirements))
+                for name, requirements in patient["optional-dependencies"].items()}
+    assert aggregate["optional-dependencies"] == expected

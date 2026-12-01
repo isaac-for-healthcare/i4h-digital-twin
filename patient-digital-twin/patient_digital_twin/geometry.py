@@ -22,13 +22,16 @@ Main contents:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 if TYPE_CHECKING:
     from .scan_volume import ScanVolume
+
+# Default voxel size for rasterizing a mesh before skeletonizing its centerline.
+CENTERLINE_SPACING_M = 0.0015
 
 
 @dataclass
@@ -68,6 +71,43 @@ def rigid_transform(value: ArrayLike) -> NDArray[np.float64]:
             or not np.isclose(np.linalg.det(m[:3, :3]), 1, atol=2e-5)):
         raise ValueError("Expected a finite proper rigid 4x4 transform (no scale/reflection)")
     return m
+
+
+def centerline_spacing(points: ArrayLike, edges: ArrayLike) -> float:
+    """Infer the local grid spacing of a pipeline 26-neighbor centerline graph."""
+    points, edges = np.asarray(points), np.asarray(edges)
+    if edges.ndim != 2 or edges.shape[1:] != (2,) or not len(edges):
+        raise ValueError('Centerline has no valid edges')
+    steps = points[edges[:, 1]] - points[edges[:, 0]]
+    spacing = float(np.median(np.max(np.abs(steps), axis=1)))
+    if not np.isfinite(spacing) or spacing <= 0:
+        raise ValueError('Centerline has no valid grid spacing')
+    return spacing
+
+
+def triangle_polydata(vertices: ArrayLike, faces: ArrayLike) -> Any:
+    """Copy a triangle mesh into a new ``vtkPolyData`` (VTK comes with the 'pipeline' extra)."""
+    try:
+        import vtk
+        from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    except ImportError as exc:
+        raise ImportError("Mesh processing requires VTK: uv pip install './patient-digital-twin[pipeline]'") from exc
+    triangles = np.asarray(faces, dtype=np.int64)
+    points, cells, surface = vtk.vtkPoints(), vtk.vtkCellArray(), vtk.vtkPolyData()
+    points.SetData(numpy_to_vtk(np.asarray(vertices, dtype=float), deep=True))
+    cells.SetData(numpy_to_vtkIdTypeArray(np.arange(0, 3 * (len(triangles) + 1), 3, dtype=np.int64), deep=True),
+                  numpy_to_vtkIdTypeArray(triangles.ravel(), deep=True))
+    surface.SetPoints(points)
+    surface.SetPolys(cells)
+    return surface
+
+
+def polydata_arrays(surface: Any) -> tuple[NDArray[np.floating], NDArray[np.integer]]:
+    """Vertices and triangles of a triangulated ``vtkPolyData``."""
+    from vtk.util.numpy_support import vtk_to_numpy
+
+    return (vtk_to_numpy(surface.GetPoints().GetData()),
+            vtk_to_numpy(surface.GetPolys().GetConnectivityArray()).reshape(-1, 3))
 
 
 def validate_triangles(
@@ -144,28 +184,15 @@ def voxelize_mesh(
     Raises:
         ValueError: For degenerate triangles or an open / non-manifold surface.
     """
-    try:
-        import vtk
-        from vtk.util.numpy_support import (
-            numpy_to_vtk,
-            numpy_to_vtkIdTypeArray,
-            vtk_to_numpy,
-        )
-    except ImportError as exc:
-        raise ImportError("Mesh skeletonization requires VTK: uv pip install './patient-digital-twin[pipeline]'") from exc
     shape, spacing = np.asarray(shape_zyx), np.asarray(spacing_zyx_m, dtype=float)
     v, f = validate_triangles(vertices, faces)
     t = v[f]
     if np.any(np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1) == 0):
         raise ValueError("Mesh contains degenerate triangles")
-    points, cells, surface = vtk.vtkPoints(), vtk.vtkCellArray(), vtk.vtkPolyData()
-    points.SetData(numpy_to_vtk(v, deep=True))
-    cells.SetData(
-        numpy_to_vtkIdTypeArray(np.arange(0, 3 * (len(f) + 1), 3, dtype=np.int64), deep=True),
-        numpy_to_vtkIdTypeArray(f.astype(np.int64).ravel(), deep=True),
-    )
-    surface.SetPoints(points)
-    surface.SetPolys(cells)
+    surface = triangle_polydata(v, f)
+    import vtk
+    from vtk.util.numpy_support import vtk_to_numpy
+
     clean = vtk.vtkCleanPolyData()  # Welds coincident STL vertices.
     clean.SetInputData(surface)
     clean.Update()
@@ -248,6 +275,16 @@ def extract_centerlines(
                          spacing_zyx_m=spacing_zyx_m, origin_xyz_m=origin_xyz_m)
     points, edges, radii = centerline_from_mask(mask, spacing_zyx_m, origin_xyz_m)
     return CenterlineGraph(points=points, radii=radii, edges=edges)
+
+
+def mesh_centerline(vertices: NDArray[np.floating], faces: ArrayLike, spacing_m: float) -> CenterlineGraph:
+    """Centerline of a closed tubular mesh on a grid of ``spacing_m`` voxels fitted around it."""
+    origin = vertices.min(0) - 2 * spacing_m
+    shape = np.ceil((vertices.max(0) - origin) / spacing_m).astype(int) + 3
+    return extract_centerlines(
+        vertices, faces, shape_zyx=(int(shape[2]), int(shape[1]), int(shape[0])),
+        spacing_zyx_m=(spacing_m,) * 3, origin_xyz_m=origin,
+    )
 
 
 def native_centerline(

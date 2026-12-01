@@ -23,11 +23,20 @@ flowchart LR
 Python 3.10+, from the repository root:
 
 ```bash
-pip install -e './patient-digital-twin[pipeline]'
+uv venv .venv && source .venv/bin/activate
+uv pip install -e './patient-digital-twin[pipeline]'
 ```
 
-The `pipeline` extra supplies USD and skeleton-centerline dependencies for the segmentation and export
-examples below. For mesh extraction alone, install `./patient-digital-twin`.
+`pipeline` covers meshing, centerlines, and USD/bundle export (CPU-only for the steps below). For mesh extraction alone, install `./patient-digital-twin`.
+
+Optional backends (see [backend setup](docs/environment.md)):
+
+| Workflow | Setup |
+| --- | --- |
+| DICOM input | `uv pip install -e './patient-digital-twin[dicom]'` |
+| CT/MR model inference | [NV-Segment / NV-Generate](docs/environment.md#model-inference) |
+| Blender agent editing (Claude / Codex) | [Agent editing](docs/environment.md#agent-editing) ([security](docs/refinement.md#security)) |
+| Generated textures (TRELLIS.2) | [Texture generation](docs/environment.md#texture-generation) (`git lfs pull` first) |
 
 ## 1. Load a segmentation and extract meshes
 
@@ -265,9 +274,9 @@ The CLI runs **NV-Segment** on an input image or **NV-Generate** to produce pair
 CT and labels. Both are optional; install only the backend you use:
 
 ```bash
-pip install -e './patient-digital-twin[pipeline,nvsegment]'
+uv pip install -e './patient-digital-twin[pipeline,nvsegment]'
 # Or:
-pip install -e './patient-digital-twin[pipeline,nvgenerate]'
+uv pip install -e './patient-digital-twin[pipeline,nvgenerate]'
 ```
 
 These extras install inference dependencies, not model source or weights. Provide
@@ -334,17 +343,19 @@ anatomy = generator.to_anatomy_collection(names=["aorta"])
 # Matching source CT: generator.ct_scan (attach with body.attach_scan); labels: generator.label_image.
 ```
 
-An explicit `--python /model/env/bin/python` (or `python_executable=` in Python)
-opts into a separate process. Use it when dependencies need a different environment
-or other application threads depend on the working directory: upstream inference
-uses relative paths, so in-process calls temporarily change it and are serialized.
+The CLI runs inference in a separate process using the active Python interpreter
+(`sys.executable`). Segmentation, agent SDKs, export, and texture generation use
+one environment. Direct importer API calls can still run in-process; those calls
+serialize upstream working-directory changes. See [backend setup](docs/environment.md)
+for dependencies and model downloads.
 
 Use new output paths. Bundle patient IDs are derived automatically from the input
 folder (`geometry` for generated anatomy); no `--patient-id` option is needed.
-The CLI extracts missing vessel centerlines automatically.
+The CLI extracts centerlines for explicitly selected vessels.
 NV-Segment accepts 3D `.nii`/`.nii.gz`, DICOM CT, or `volume.yaml`;
 `--modality MR` supports geometry-only NIfTI USD.
-Bundle output requires CT and at least one vessel. Run
+CLI bundle output requires CT. Named selections require at least one vessel;
+`--classes all` is exempt and does not request navigation. Run
 `python -m patient_digital_twin --help` for options.
 
 In an installed i4h-workflows checkout:
@@ -363,3 +374,4 @@ Add `--headless` when no display is available.
 - [USD layout and coordinate transforms](docs/usd.md)
 - [Example scripts and viewer](examples/README.md)
 - [Standalone CT and centerline artifacts](examples/README.md#ct-and-centerline-arrays-only)
+- [Refinement and agent editing](docs/refinement.md)
