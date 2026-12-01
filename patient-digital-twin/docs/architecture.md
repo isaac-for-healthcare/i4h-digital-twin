@@ -15,7 +15,7 @@ walkthrough see the [quickstart](../README.md); for the exported USD layout see 
 | [`importers.py`](../patient_digital_twin/importers.py) | `SegmentationImporter`, `NVSegmentImporter`, `NVGenerateImporter`, `SimpleImporter` | `anatomy`, `geometry`, `scan_volume` |
 | [`geometry.py`](../patient_digital_twin/geometry.py) | `CenterlineGraph`, transforms, `mask_to_mesh`, `voxelize_mesh`, centerline extraction | NumPy, scikit-image, SciPy, VTK (lazy) |
 | [`export.py`](../patient_digital_twin/export.py) | `export_to_usd`, `export_patient_twin`, `write_artifacts`, `vessel_regions`, and `vessel_label_volume` / `write_vessel_artifacts` (shared with the asset editor) | `geometry`, `quality`, `vessels`, OpenUSD (lazy) |
-| [`vessels.py`](../patient_digital_twin/vessels.py) | `VESSEL_STIFFNESS`, `vessel_stiffness`, `circulation`, `SOURCES` | none |
+| [`vessels.py`](../patient_digital_twin/vessels.py) | `VESSEL_STIFFNESS`, `TERRITORY_STIFFNESS`, `vessel_stiffness`, `circulation`, `SOURCES` | none |
 | [`quality.py`](../patient_digital_twin/quality.py) | `repair_mesh`, `bridge_label_gaps`, `repair` (the pre-export quality check) | NumPy, SciPy |
 | [`scan_volume.py`](../patient_digital_twin/scan_volume.py) | `ScanVolume`, `Conversion`, NIfTI/DICOM readers, `export_ct`, `replay` | NumPy, PyYAML, nibabel/SimpleITK (lazy) |
 | [`__main__.py`](../patient_digital_twin/__main__.py) | `run_pipeline`, the `python -m patient_digital_twin` CLI | `importers`, `body`, `scan_volume` |
@@ -150,7 +150,8 @@ flowchart LR
    of one circulation (`quality.bridge_label_gaps`), and
    writes navigation centerline arrays in scan units. Each vessel is one physics region:
    `centerline_regions.npy` labels every edge, and `vessel_regions.yaml` maps region IDs to
-   vessels with their default Young's modulus from `vessels.py`.
+   vessels with their default Young's modulus and arterial territory from `vessels.py`.
+   The twin sets these values; i4h-physics-simulation consumes the sidecar.
 
 The CLI (`__main__.run_pipeline`) chains these steps for NV-Segment and NV-Generate:
 import only the requested classes, attach the CT, extract missing vessel centerlines,

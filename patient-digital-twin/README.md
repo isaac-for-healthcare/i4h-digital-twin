@@ -185,6 +185,7 @@ schema_version: 1
 default: unassigned
 branches: {0: aorta, 1: iliac_artery_right, 2: iliac_artery_left}
 young_modulus_kpa: {aorta: 400.0, iliac_artery_right: 400.0, iliac_artery_left: 400.0}
+territory: {aorta: aortic, iliac_artery_right: aortic, iliac_artery_left: aortic}
 ```
 
 The exporter rasterizes each vessel separately; where two overlap, the vessel listed
@@ -193,21 +194,35 @@ an edge belongs to the vessel of its first point. The YAML file header cites the
 sources it used. `write_artifacts(scan, output, vessel_mask=labels, vessel_names=names)`
 writes the same files from a label volume in which value `i` is `names[i - 1]`.
 
-`vessel_regions.yaml` is an i4h-physics-simulation vessel region sidecar: region IDs
-are the centreline branch IDs, and a `rod_pbd_material` with
-`reference_young_modulus_kpa` starts each region's bend and twist multipliers at
-E / reference (see `numerical_sim/docs/vessel-regions.md` there). The moduli are
-literature defaults, not patient measurements:
+`vessel_regions.yaml` is an i4h-physics-simulation vessel region sidecar, and the
+sidecar schema is the contract between the two repositories: the twin sets each
+vessel's stiffness, and the simulation consumes it. Region IDs are the centreline
+branch IDs; the simulation's `rod_pbd_material` starts each region's bend and twist
+multipliers at E / reference (see `numerical_sim/endoluminal/vessel-regions.md`
+there). `territory` names each systemic artery's territory: `aortic`, `peripheral`,
+`cerebral` or `coronary`. The simulation's `vascular_templates.yaml` is a copy of
+`vessels.TERRITORY_STIFFNESS`, used for regions that name a territory but no modulus,
+and its tests check the copy against this table. The moduli are literature defaults,
+not patient measurements:
 
-| E (kPa) | Vessels | Source |
-| --- | --- | --- |
-| 400 | Aorta (and its segments), brachiocephalic trunk, common carotid, subclavian, renal, common iliac (`iliac_artery`) | Wang & Parker 2004, Table 1 |
-| 800 | Internal and external carotid, vertebral, external iliac, femoral, popliteal; any other artery | Wang & Parker 2004, Table 1 |
-| 1600 | Internal iliac | Wang & Parker 2004, Table 1 |
-| 21 / 23 / 40 / 38 / 66 | Superior vena cava / inferior vena cava / brachiocephalic vein / iliac vein / femoral vein | Derived from Müller & Toro 2014, Table 8 |
-| 50 | Portal and splenic vein; any other vein (name contains `vein` or `vena`) | Derived from Müller & Toro 2014 |
-| 260 | Pulmonary artery and pulmonary vein | Derived from Qureshi et al. 2014 |
+| E (kPa) | Territory | Vessels | Source |
+| --- | --- | --- | --- |
+| 400 | aortic | Aorta (and its segments), brachiocephalic trunk, common carotid, subclavian, renal, common iliac (`iliac_artery`) | Wang & Parker 2004, Table 1 |
+| 800 | peripheral | Cervical internal and external carotid, vertebral, external iliac, femoral, popliteal; any other artery | Wang & Parker 2004, Table 1 |
+| 1600 | peripheral | Internal iliac | Wang & Parker 2004, Table 1 |
+| 1600 | cerebral | Basilar, middle, anterior and posterior cerebral, anterior and posterior communicating | Alastruey et al. 2007, Table 1 |
+| 1480 | coronary | `coronary_arteries` (TotalSegmentator's single label), left and right coronary, left main, left anterior descending, left circumflex | Seo et al. 2020, from the tensile tests of Karimi et al. 2013 |
+| 21 / 23 / 40 / 38 / 66 | — | Superior vena cava / inferior vena cava / brachiocephalic vein / iliac vein / femoral vein | Derived from Müller & Toro 2014, Table 8 |
+| 50 | — | Portal and splenic vein; any other vein (name contains `vein` or `vena`) | Derived from Müller & Toro 2014 |
+| 260 | — | Pulmonary artery and pulmonary vein | Derived from Qureshi et al. 2014 |
 
+Territories are stiffness classes of the sources, not anatomical regions: the
+cervical carotid and vertebral arteries are medium arteries in Wang & Parker and so
+are `peripheral`. The coronary value is the mean of 1.48 ± 0.24 MPa from post-mortem
+uniaxial tests; the intracranial value is the one modulus Alastruey et al. use for
+every circle of Willis segment. NV-Segment, NV-Generate and TotalSegmentator's `total`
+task segment no coronary or intracranial arteries; these rows serve segmentations that
+do, such as TotalSegmentator's `coronary_arteries` task or a labeled circle of Willis.
 Arterial values describe young adults at about 100 mmHg. Venous values are derived
 from published wave speeds as E = 2ρc₀²R/h with an assumed wall h = 0.1R, at about
 5 mmHg; veins stiffen sharply at higher pressure. Wall stiffness also rises with age:
