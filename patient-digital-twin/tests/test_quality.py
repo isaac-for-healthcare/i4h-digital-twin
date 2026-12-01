@@ -81,6 +81,23 @@ def test_bridge_label_gaps_paints_a_tube_within_one_circulation():
     assert bridge_label_gaps(labels, (2.0, 1.0, 1.0), 4.0)[1] == [(3, 1, 2.0)]  # One group: 3 joins first.
 
 
+def test_bridge_label_gaps_reads_whole_float_labels_as_integers():
+    """A mask read with ``from_nifti`` is float32; it bridges like the same integer labels."""
+    labels = np.zeros((30, 12, 12), np.uint8)
+    labels[2:12, 4:9, 4:9] = 1
+    labels[15:28, 5:8, 5:8] = 2
+    expected, expected_bridges = bridge_label_gaps(labels, (1.0, 1.0, 1.0), 4.0)
+    out, bridges = bridge_label_gaps(labels.astype(np.float32), (1.0, 1.0, 1.0), 4.0)
+    assert bridges == expected_bridges == [(2, 1, 4.0)]
+    assert np.issubdtype(out.dtype, np.integer)
+    np.testing.assert_array_equal(out, expected)
+    for bad in (0.5, -1.0, np.nan):
+        floats = labels.astype(np.float32)
+        floats[0, 0, 0] = bad
+        with pytest.raises(ValueError, match="whole numbers"):
+            bridge_label_gaps(floats, (1.0, 1.0, 1.0), 4.0)
+
+
 def _gap_body(labelmap):
     pytest.importorskip("vtk")
     pytest.importorskip("pxr")

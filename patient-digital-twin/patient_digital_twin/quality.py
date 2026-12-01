@@ -140,7 +140,9 @@ def bridge_label_gaps(
     """Join vessel pieces separated by at most ``max_gap``, in a copy of a label volume.
 
     Args:
-        labels: Integer volume; 0 is background.
+        labels: Label volume; 0 is background. A bool mask counts as label 1, and a float
+            volume of whole numbers (such as a mask read with ``scan_volume.from_nifti``) is
+            read as integer labels.
         spacing: Voxel size along each array axis, in ``max_gap``'s units.
         max_gap: Largest distance between the nearest voxels of two pieces to bridge.
         circulation: Group of each label value (index 0 unused); pieces join only within a
@@ -152,11 +154,21 @@ def bridge_label_gaps(
 
     Returns:
         ``(bridged labels, bridges)``; ``bridges`` lists ``(joining label, target label, gap)``.
+        The bridged labels have an integer type.
+
+    Raises:
+        ValueError: ``labels`` holds a negative or non-whole value.
     """
     from scipy import ndimage
 
     source = np.asarray(labels)
-    source = source.astype(np.uint8) if source.dtype == bool else source
+    if source.dtype == bool:
+        source = source.astype(np.uint8)
+    elif not np.issubdtype(source.dtype, np.integer):
+        # Labels index ``circulation`` below, so they must be integers.
+        if source.size and (not np.isfinite(source).all() or (source < 0).any() or (source != np.round(source)).any()):
+            raise ValueError("Vessel labels must be whole numbers 0 or greater")
+        source = source.astype(np.min_scalar_type(int(source.max()) if source.size else 0))
     sizes_mm = np.asarray(spacing, float)
     out = source.copy()
     bridges: list[tuple[int, int, float]] = []
