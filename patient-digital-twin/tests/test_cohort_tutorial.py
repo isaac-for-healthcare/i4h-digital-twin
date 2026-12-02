@@ -222,6 +222,23 @@ def test_process_patient_records_failures_and_resumes(monkeypatch, tmp_path):
     assert generate_cohort.process_patient(job) == record and len(calls) == 1  # Resumed from record.json.
 
 
+def test_generate_run_continues_a_sample_only_cohort(tmp_path):
+    import generate_cohort
+
+    patients = [{"id": "P0000", "sex": "F", "age": 50.0, "bmi": 30.0, "seed": 5}]
+    sampled = {"preset": "ct_patients", "count": 1, "seed": 1, "source_root": None, "nv_generate_commit": None}
+    generating = {**sampled, "source_root": str(tmp_path / "NV-Generate-CTMR"), "nv_generate_commit": "f6362e4"}
+    generate_cohort.write_cohort(tmp_path, sampled, patients)
+    generate_cohort.write_cohort(tmp_path, generating, patients)  # The README order: --sample-only, then generate.
+    stored = json.loads((tmp_path / "cohort.json").read_text())
+    assert stored == {"settings": generating, "patients": patients}
+    generate_cohort.write_cohort(tmp_path, generating, patients)  # Resume.
+    for changed in ({"nv_generate_commit": "0123abc"}, {"source_root": "/other"}, {"count": 2},
+                    {"source_root": None, "nv_generate_commit": None}):
+        with pytest.raises(SystemExit, match="different settings"):
+            generate_cohort.write_cohort(tmp_path, {**generating, **changed}, patients)
+
+
 def test_ct_nifti_round_trip(tmp_path):
     import generate_cohort
     from patient_digital_twin.scan_volume import from_nifti

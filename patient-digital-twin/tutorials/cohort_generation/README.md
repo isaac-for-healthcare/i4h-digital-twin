@@ -92,11 +92,11 @@ body = HumanBody(generator.to_anatomy_collection(names=["aorta", "liver"]))
 body.attach_scan(generator.ct_scan)  # generator.label_image holds the paired labels
 ```
 
-or, from the command line:
+or, from the command line, which runs NV-Generate with the active Python and so needs the
+`nvgenerate` extra in this environment ([model inference](../../docs/environment.md#model-inference)):
 
 ```bash
-python -m patient_digital_twin --source nvgenerate \
-  --source-root /path/to/NV-Generate-CTMR --python /path/to/NV-Generate-CTMR/.venv/bin/python \
+python -m patient_digital_twin --source nvgenerate --source-root /path/to/NV-Generate-CTMR \
   --demographics age=62 sex=F bmi=31.5 --seed 7 \
   --classes aorta liver --format usd --output ./output/patient_bmi31.usdc
 ```
