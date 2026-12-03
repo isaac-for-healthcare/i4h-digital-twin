@@ -144,6 +144,18 @@ def _responding(host: str, port: int) -> bool:
     return False
 
 
+def _python_beside_blender(path: str, executable: str) -> str:
+    """Put the Blender executable's folder first on PATH.
+
+    A Blender built on the system Python (e.g. Ubuntu's apt package) finds its Python home from the first
+    ``python3.X`` on PATH. An active venv or a uv / pyenv / conda Python earlier on PATH would make it load
+    that Python's site-packages instead of the system ones, and the MCP add-on then cannot import ``requests``.
+    The system Python sits beside a system Blender; a Blender that bundles its own Python ignores PATH.
+    """
+    folder = str(Path(executable).resolve().parent)
+    return os.pathsep.join([folder] + [entry for entry in path.split(os.pathsep) if entry and entry != folder])
+
+
 @contextlib.contextmanager
 def blender_session(workspace: Path, config: dict, mode: str = 'auto'):
     """Yield MCP configuration; close only a Blender/Xvfb process group we launched."""
@@ -173,6 +185,7 @@ def blender_session(workspace: Path, config: dict, mode: str = 'auto'):
                     'import shutil; from blender_mcp.addon_manager import get_bundled_addon_path; '
                     f'shutil.copyfile(get_bundled_addon_path(), {str(addon)!r})'], check=True, timeout=180)
     env = {key: value for key, value in os.environ.items() if key not in {'PYTHONHOME', 'PYTHONPATH'}}
+    env['PATH'] = _python_beside_blender(env.get('PATH', ''), executable)
     env.update(BLENDERMCP_NO_UPDATE_CHECK='1', BLENDER_MCP_DISABLE_TELEMETRY='true')
     if virtual:
         env.pop('WAYLAND_DISPLAY', None)
