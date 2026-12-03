@@ -29,7 +29,7 @@ uv pip install -e './patient-digital-twin[editing]'
 patient-digital-twin setup editing
 ```
 
-- Reuses a compatible local Blender (3.0+) or installs Blender 5.1.2 under `~/.cache/i4h/blender` (set `BLENDER_EXECUTABLE` on other platforms).
+- Reuses a compatible local Blender (3.0+, built with USD support) or installs Blender 5.1.2 under `~/.cache/i4h/blender` (set `BLENDER_EXECUTABLE` on other platforms).
 - Headless Linux needs `sudo apt install xvfb xauth`.
 - Authenticate Claude or Codex before running; see [refinement & security](refinement.md#security).
 

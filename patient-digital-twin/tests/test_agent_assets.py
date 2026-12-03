@@ -8,8 +8,10 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,6 +21,7 @@ from patient_digital_twin import HumanBody, SegmentationImporter
 from patient_digital_twin.agent import (
     AgentOptions,
     AssetValidationError,
+    blender,
     runtime,
     session,
 )
@@ -356,3 +359,31 @@ export_asset({str(work)!r})
 
         asyncio.run(check_mcp())
     assert not runtime._responding('127.0.0.1', ready['port'])
+
+
+def _fake_bpy(monkeypatch, import_properties):
+    """A bpy whose usd_import has the given properties (None = Blender built without USD: no such operator)."""
+    def operator(properties):
+        def get_rna_type():
+            if properties is None:
+                raise KeyError('get_rna_type("WM_OT_usd_import") not found')
+            return SimpleNamespace(properties=dict.fromkeys(properties))
+        return SimpleNamespace(get_rna_type=get_rna_type)
+    wm = SimpleNamespace(usd_import=operator(import_properties),
+                         usd_export=operator(None if import_properties is None else blender.USD_EXPORT_OPTIONS))
+    monkeypatch.setitem(sys.modules, 'bpy', SimpleNamespace(ops=SimpleNamespace(wm=wm),
+                                                            app=SimpleNamespace(version_string='4.0.2')))
+
+
+def test_blender_without_usd_is_refused_with_a_clear_error(monkeypatch):
+    _fake_bpy(monkeypatch, None)
+    with pytest.raises(RuntimeError, match='Blender 4.0.2 was built without USD import/export'):
+        blender._check_usd_support()
+
+
+def test_blender_usd_options_are_still_checked(monkeypatch):
+    _fake_bpy(monkeypatch, blender.USD_IMPORT_OPTIONS)
+    blender._check_usd_support()
+    _fake_bpy(monkeypatch, ['import_visible_only'])
+    with pytest.raises(RuntimeError, match='lacks required USD options'):
+        blender._check_usd_support()
