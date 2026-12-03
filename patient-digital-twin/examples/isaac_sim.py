@@ -12,11 +12,42 @@ from __future__ import annotations
 
 import argparse
 import math
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
 SAMPLE = Path(__file__).resolve().parent / "data/s0011"
 RESOLUTION = (960, 720)
+#: Isaac Sim starts with its DL denoiser (DLSS Ray Reconstruction) on. NGX cannot create it on
+#: compute capability 10.x GPUs (B200, DGX Station GB300) with drivers before R615 (NVBug
+#: 6938872); every frame's render then fails and no screenshot is written (NVBug 7176728).
+DL_DENOISER_OFF = "--/rtx-transient/dldenoiser/enabled=false"
+NO_DL_DENOISER_MAJORS = ("10",)
+
+
+def _gpu_compute_capabilities() -> list[str]:
+    """Compute capability of every GPU ``nvidia-smi`` lists, e.g. ``["10.3"]``; none without it."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def kit_extra_args() -> list[str]:
+    """Kit settings the viewer launches with: the DL denoiser off when a GPU cannot create it.
+
+    Kit renders on every GPU it sees, so one such GPU is enough.
+    """
+    if any(cap.split(".", 1)[0] in NO_DL_DENOISER_MAJORS for cap in _gpu_compute_capabilities()):
+        return [DL_DENOISER_OFF]
+    return []
 
 
 def generate_body(output: str | Path, *, names: Sequence[str] = ("aorta",), with_ct: bool = False) -> Path:
@@ -43,7 +74,9 @@ def view_usd(path: str | Path, *, headless: bool = False, frames: int = 0, scree
         raise ValueError("Headless viewing requires a positive --frames limit")
     from isaacsim import SimulationApp
 
-    app = SimulationApp({"headless": headless, "width": RESOLUTION[0], "height": RESOLUTION[1]})
+    app = SimulationApp(
+        {"headless": headless, "width": RESOLUTION[0], "height": RESOLUTION[1], "extra_args": kit_extra_args()}
+    )
     try:
         # Kit modules can only be imported once the application is running.
         import omni.usd
