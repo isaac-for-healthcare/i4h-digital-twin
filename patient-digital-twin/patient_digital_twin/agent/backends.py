@@ -27,6 +27,9 @@ BLENDER_TOOLS = ('execute_blender_code', 'get_scene_info', 'look')
 DEFAULT_CODEX_TOKEN_BUDGET = 100_000
 DEFAULT_MAX_TURNS = 30
 DEFAULT_BUDGET_USD = 5.0
+# The Claude Agent SDK ends the session when one message from the CLI exceeds its reader
+# buffer (1 MiB by default). A look result with several views is one such message.
+CLAUDE_MAX_BUFFER_BYTES = 32 * 1024 * 1024
 
 INSTRUCTIONS = """Edit the supplied I4H scene using Blender MCP. Inspect the scene and a
 viewport screenshot before and after changes (use look for images, max_size=768).
@@ -69,7 +72,12 @@ def run_claude(prompt: str, workspace: Path, config: dict, model: str | None,
                max_turns: int, budget_usd: float, timeout_s: float = 900, *, effort: str | None = None,
                publish: Callable[[], None] | None = None, max_repairs: int = 2) -> None:
     """Stream Claude turns, resuming the conversation with the remaining limits."""
-    from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+    from claude_agent_sdk import (
+        ClaudeAgentOptions,
+        CLIJSONDecodeError,
+        ResultMessage,
+        query,
+    )
     from claude_agent_sdk.types import EffortLevel, McpStdioServerConfig
 
     options = ClaudeAgentOptions(
@@ -77,6 +85,7 @@ def run_claude(prompt: str, workspace: Path, config: dict, model: str | None,
         effort=cast('EffortLevel | None', effort),  # SessionOptions accepts only Claude's levels.
         tools=[], allowed_tools=["mcp__blender__" + name for name in BLENDER_TOOLS], mcp_servers={"blender": cast(McpStdioServerConfig, config)},
         setting_sources=[], max_turns=max_turns, max_budget_usd=budget_usd,
+        max_buffer_size=CLAUDE_MAX_BUFFER_BYTES,
     )
 
     async def turn():
@@ -101,7 +110,13 @@ def run_claude(prompt: str, workspace: Path, config: dict, model: str | None,
             raise TimeoutError('Agent editing timed out')
         if remaining_turns <= 0 or spent >= budget_usd:
             raise RuntimeError('Claude session limits exhausted; saved edits retained')
-        result = asyncio.run(asyncio.wait_for(turn(), remaining))
+        try:
+            result = asyncio.run(asyncio.wait_for(turn(), remaining))
+        except CLIJSONDecodeError as exc:
+            raise RuntimeError(
+                f'Claude session ended: a message from the Claude CLI could not be read ({exc}). '
+                f'One message, such as a large look image, may exceed {CLAUDE_MAX_BUFFER_BYTES} bytes; '
+                'saved edits retained') from exc
         remaining_turns -= result.num_turns
         # num_turns counts this invocation only, but total_cost_usd is cumulative for a
         # resumed session and is what the SDK compares with max_budget_usd. Keep the
