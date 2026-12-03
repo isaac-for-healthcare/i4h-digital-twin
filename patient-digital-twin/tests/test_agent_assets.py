@@ -270,18 +270,20 @@ def test_blender_installer_hash_and_cache(tmp_path, monkeypatch):
     assert runtime.find_blender() == installed
 
 
-def test_blender_starts_without_the_active_virtual_environment(tmp_path, monkeypatch):
-    # NVBug 7194335: a system-Python Blender adopts the first venv python3 on PATH and loses its own packages.
-    venv = tmp_path / '.venv'
-    (venv / 'bin').mkdir(parents=True)
-    (venv / 'pyvenv.cfg').write_text('home = /usr/bin\n')
-    other = tmp_path / 'tools/bin'
-    other.mkdir(parents=True)
-    monkeypatch.setenv('PATH', os.pathsep.join([str(venv / 'bin'), str(other), '/usr/bin']))
-    monkeypatch.setenv('VIRTUAL_ENV', str(venv))
+def test_blender_finds_the_python_beside_it_first(tmp_path, monkeypatch):
+    # NVBug 7194335: a system-Python Blender adopts the first python3.X on PATH (an active venv, a uv-managed
+    # Python) and loses its own packages, so Blender's own folder must come first.
+    system = tmp_path / 'usr/bin'
+    system.mkdir(parents=True)
+    (system / 'blender').write_text('')
+    venv = tmp_path / '.venv/bin'
+    venv.mkdir(parents=True)
+    uv_python = tmp_path / 'home/.local/bin'
+    uv_python.mkdir(parents=True)
+    monkeypatch.setenv('PATH', os.pathsep.join([str(venv), str(uv_python), str(system)]))
     monkeypatch.setenv('DISPLAY', ':0')
     monkeypatch.setattr(runtime, '_responding', lambda *_: False)
-    monkeypatch.setattr(runtime, 'find_blender', lambda: '/usr/bin/blender')
+    monkeypatch.setattr(runtime, 'find_blender', lambda: str(system / 'blender'))
     monkeypatch.setattr(runtime.subprocess, 'run', lambda *a, **kw: None)
     launched = {}
 
@@ -293,8 +295,8 @@ def test_blender_starts_without_the_active_virtual_environment(tmp_path, monkeyp
     monkeypatch.setattr(runtime, '_running_blender', running)
     with runtime.blender_session(tmp_path / 'mcp', {}, 'auto'):
         pass
-    assert launched['env']['PATH'].split(os.pathsep) == [str(other), '/usr/bin']
-    assert launched['command'][0] == '/usr/bin/blender'
+    assert launched['env']['PATH'].split(os.pathsep) == [str(system.resolve()), str(venv), str(uv_python)]
+    assert launched['command'][0] == str(system / 'blender')
 
 
 def test_real_blender_roundtrip_and_virtual_desktop(asset, tmp_path, monkeypatch):
