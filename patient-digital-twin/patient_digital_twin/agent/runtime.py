@@ -144,6 +144,17 @@ def _responding(host: str, port: int) -> bool:
     return False
 
 
+def _without_virtual_environments(path: str) -> str:
+    """Drop virtual environment bin folders from PATH.
+
+    A Blender built on the system Python (e.g. Ubuntu's apt package) locates its prefix from the first
+    ``python3`` on PATH; an active venv's ``python3`` makes it load the venv's site-packages instead of the
+    system ones, and the MCP add-on then cannot import ``requests``.
+    """
+    return os.pathsep.join(entry for entry in path.split(os.pathsep)
+                           if not (entry and (Path(entry).parent / 'pyvenv.cfg').is_file()))
+
+
 @contextlib.contextmanager
 def blender_session(workspace: Path, config: dict, mode: str = 'auto'):
     """Yield MCP configuration; close only a Blender/Xvfb process group we launched."""
@@ -173,6 +184,8 @@ def blender_session(workspace: Path, config: dict, mode: str = 'auto'):
                     'import shutil; from blender_mcp.addon_manager import get_bundled_addon_path; '
                     f'shutil.copyfile(get_bundled_addon_path(), {str(addon)!r})'], check=True, timeout=180)
     env = {key: value for key, value in os.environ.items() if key not in {'PYTHONHOME', 'PYTHONPATH'}}
+    if 'PATH' in env:
+        env['PATH'] = _without_virtual_environments(env['PATH'])
     env.update(BLENDERMCP_NO_UPDATE_CHECK='1', BLENDER_MCP_DISABLE_TELEMETRY='true')
     if virtual:
         env.pop('WAYLAND_DISPLAY', None)

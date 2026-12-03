@@ -270,6 +270,33 @@ def test_blender_installer_hash_and_cache(tmp_path, monkeypatch):
     assert runtime.find_blender() == installed
 
 
+def test_blender_starts_without_the_active_virtual_environment(tmp_path, monkeypatch):
+    # NVBug 7194335: a system-Python Blender adopts the first venv python3 on PATH and loses its own packages.
+    venv = tmp_path / '.venv'
+    (venv / 'bin').mkdir(parents=True)
+    (venv / 'pyvenv.cfg').write_text('home = /usr/bin\n')
+    other = tmp_path / 'tools/bin'
+    other.mkdir(parents=True)
+    monkeypatch.setenv('PATH', os.pathsep.join([str(venv / 'bin'), str(other), '/usr/bin']))
+    monkeypatch.setenv('VIRTUAL_ENV', str(venv))
+    monkeypatch.setenv('DISPLAY', ':0')
+    monkeypatch.setattr(runtime, '_responding', lambda *_: False)
+    monkeypatch.setattr(runtime, 'find_blender', lambda: '/usr/bin/blender')
+    monkeypatch.setattr(runtime.subprocess, 'run', lambda *a, **kw: None)
+    launched = {}
+
+    @runtime.contextlib.contextmanager
+    def running(command, env, workspace):
+        launched.update(command=command, env=env)
+        yield 1234
+
+    monkeypatch.setattr(runtime, '_running_blender', running)
+    with runtime.blender_session(tmp_path / 'mcp', {}, 'auto'):
+        pass
+    assert launched['env']['PATH'].split(os.pathsep) == [str(other), '/usr/bin']
+    assert launched['command'][0] == '/usr/bin/blender'
+
+
 def test_real_blender_roundtrip_and_virtual_desktop(asset, tmp_path, monkeypatch):
     blender = os.environ.get('I4H_TEST_BLENDER')
     if not blender:
