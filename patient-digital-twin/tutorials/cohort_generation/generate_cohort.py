@@ -157,13 +157,23 @@ def checkout_commit(root: Path) -> str | None:
     return result.stdout.strip() or None if result.returncode == 0 else None
 
 
+# Settings a --sample-only run leaves unset (None); a later run that generates fills them in.
+CHECKOUT_SETTINGS = ("source_root", "nv_generate_commit")
+
+
 def write_cohort(output: Path, settings: Mapping[str, Any], patients: Sequence[Mapping[str, Any]]) -> None:
-    """Write ``cohort.json`` (settings and patients) and ``cohort.csv``, or check a resumed run matches."""
+    """Write ``cohort.json`` (settings and patients) and ``cohort.csv``, or check a resumed run matches.
+
+    A ``--sample-only`` cohort has no NV-Generate checkout yet; the first run that generates records it.
+    """
     path = output / "cohort.json"
     if path.is_file():
-        existing = json.loads(path.read_text())
-        if existing["settings"] != json.loads(json.dumps(settings)):
+        existing, settings = json.loads(path.read_text()), json.loads(json.dumps(settings))
+        new = [key for key in CHECKOUT_SETTINGS if existing["settings"].get(key) is None and settings.get(key) is not None]
+        if {**existing["settings"], **{key: settings[key] for key in new}} != settings:
             raise SystemExit(f"{path} was written with different settings; use a new --output to start over")
+        if new:
+            _write_json(path, {**existing, "settings": settings})
         return
     output.mkdir(parents=True, exist_ok=True)
     _write_json(path, {"settings": settings, "patients": list(patients)})

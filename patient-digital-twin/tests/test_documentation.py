@@ -5,19 +5,21 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+DOCS = sorted(p for p in ROOT.rglob("*.md") if not any(part.startswith(".") or part in {"build", "dist"} for part in p.relative_to(ROOT).parts))
 
 
 def blocks(path):
     return re.findall(r"^```([^\n]*)\n(.*?)^```", path.read_text(encoding="utf-8"), re.M | re.S)
 
 
-@pytest.mark.parametrize("path", sorted(p for p in ROOT.rglob("*.md") if not any(part.startswith(".") or part in {"build", "dist"} for part in p.relative_to(ROOT).parts)), ids=lambda p: str(p.relative_to(ROOT)))
+@pytest.mark.parametrize("path", DOCS, ids=lambda p: str(p.relative_to(ROOT)))
 def test_all_documentation_code_syntax(path):
     for language, code in blocks(path):
         if language == "python":
@@ -26,6 +28,24 @@ def test_all_documentation_code_syntax(path):
             subprocess.run(["bash", "-n"], input=code, text=True, check=True)
         elif language == "json":
             json.loads(code)
+
+
+def test_documented_cli_commands_parse():
+    from patient_digital_twin.__main__ import parser
+
+    commands = [
+        (path, line)
+        for path in DOCS
+        for language, code in blocks(path) if language in {"bash", "sh"}
+        for line in code.replace("\\\n", " ").splitlines()
+        if line.startswith("python -m patient_digital_twin --")
+    ]
+    assert commands
+    for path, line in commands:
+        try:
+            parser().parse_args(shlex.split(line)[3:])
+        except SystemExit:
+            pytest.fail(f"{path.relative_to(ROOT)}: {line}")
 
 
 def test_readme_apis_and_usd_inspection(tmp_path, monkeypatch):
