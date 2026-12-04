@@ -67,6 +67,12 @@ into thousands of training episodes without additional human effort.
 meshes, configuring physics properties, lighting, and exporting USD files. It is the
 right tool when you are building or inspecting a scene visually. [IsaacSim documentation](https://docs.isaacsim.omniverse.nvidia.com/6.0.1/index.html)
 
+> **Known issue on compute capability 10.x GPUs (DGX Station GB300, B200).** Isaac Sim starts with its DL denoiser
+> (DLSS Ray Reconstruction) on, which these GPUs cannot create with current drivers: the viewport stays black and the
+> console repeats `NGX CreateFeature failed: 0xbad00002`. Until a fixed driver ships, start Isaac Sim with the denoiser
+> off, e.g. `./isaac-sim.sh --/rtx-transient/dldenoiser/enabled=false`, or in a standalone script
+> `SimulationApp({..., "extra_args": ["--/rtx-transient/dldenoiser/enabled=false"]})`. Other GPUs need nothing.
+
 **IsaacLab** is the robot learning framework built on top of Isaac Sim. It provides
 parallelised simulation environments, a manager-based architecture for actions, observations,
 events, and terminations, and integrations with imitation learning tools like MimicGen.
