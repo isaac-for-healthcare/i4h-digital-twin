@@ -159,6 +159,25 @@ quality:
 Pass `repair_body=False` to export the anatomy exactly as imported, or `max_gap_m=None`
 to keep the repairs but skip bridging.
 
+The command-line `--format bundle` pipeline checks that the final navigation
+centerline has one connected component, including isolated nodes, after the
+existing gap repair. A disconnected graph fails the build with the selected
+vessels and component count; no output bundle is published. This also applies
+when cleanup or refinement is enabled. It catches the legacy catheter solver's
+connectivity requirement before simulation startup (NVBug 7198901).
+
+If the check fails, inspect the segmentation and repair the gaps or select one
+connected vessel network before rebuilding. No additional connections or component
+removal are performed by this check. Subject IDs such as `s0058`, `s0223` or `s0250`
+do not establish legacy-solver compatibility: check each generated bundle before
+using it for recording or training. Passing connectivity alone does not qualify
+the subject's anatomy, solver stability or task success.
+
+Python callers exporting general anatomy with intentionally separate vessel
+networks retain that capability. Use
+`body.export_patient_twin(..., require_connected_centerline=True)` or the same
+keyword on `PatientWorkflow.run` when preparing a legacy navigation bundle.
+
 Schema-2 bundles preserve **scan array order** for CT and masks. Meshes and
 navigation points/radii use the **scan physical frame and units**, declared in
 `patient_twin.yaml`; `volume.yaml` records the full array-to-world affine and

@@ -209,8 +209,8 @@ def write_vessel_artifacts(
     names = ("centerline_points", "centerline_edges", "centerline_radii")
     arrays: dict[str, np.ndarray] = {**dict(zip(names, native_centerline(skeleton_labels > 0, scan))),
                                      "vessel_mask": (labels > 0).astype(np.uint8)}
-    if max_gap_m:
-        report["centerline_components"] = components(arrays["centerline_edges"], len(arrays["centerline_points"]))
+    report["centerline_components"] = components(
+        arrays["centerline_edges"], len(arrays["centerline_points"]), include_isolated=True)
     point_labels = None
     if vessel_names:
         # Centerline points are skeleton voxel centers, so rounding recovers their voxels exactly.
@@ -472,6 +472,7 @@ def export_patient_twin(
     skin_opacity: float = 0.15,
     repair_body: bool = True,
     max_gap_m: float | None = DEFAULT_MAX_GAP_M,
+    require_connected_centerline: bool = False,
 ) -> Path:
     """Write a schema-2 patient bundle directory and return its ``patient_twin.yaml`` path.
 
@@ -495,6 +496,8 @@ def export_patient_twin(
             (``quality.bridge_label_gaps``); the manifest's ``quality`` section records both and
             the gap distance (``centerline_max_gap_m``).
         max_gap_m: Largest vessel gap to bridge, in meters; ``None`` skips bridging.
+        require_connected_centerline: Reject a disconnected navigation graph before publishing
+            the bundle, including isolated nodes. Used by the command-line bundle pipeline.
 
     Example:
         ``export_patient_twin(body, "bundle", vessel_names=["aorta"], ct_exterior=True)``
@@ -532,6 +535,15 @@ def export_patient_twin(
         if scan is not None:
             paths, centerline_report = _write_scan(scan, folder, vessel_labels, vessel_names, gap)
             artifacts.update(paths)
+            if require_connected_centerline and vessel_labels is not None:
+                count = centerline_report["centerline_components"]
+                if count != 1:
+                    raise ValueError(
+                        f"Navigation centerline for {', '.join(vessel_names)} is disconnected "
+                        f"({count} components); the legacy catheter solver requires one connected graph. "
+                        "Review the segmentation and repair the vessel gaps or select one connected "
+                        "vessel network, then rebuild into a new output directory. "
+                        "No patient-twin bundle was published.")
             if quality is not None:
                 quality.update(centerline_report)
                 if vessel_labels is not None:

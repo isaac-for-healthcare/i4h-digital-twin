@@ -137,6 +137,21 @@ def test_vessels_of_different_circulations_never_join(tmp_path, other):
     assert quality["centerline_bridges"] == [] and quality["centerline_components"] == 2
 
 
+def test_connectivity_can_include_isolated_navigation_nodes():
+    edges = np.array([[0, 1], [1, 2]])
+    assert components(edges, 4) == 1
+    assert components(edges, 4, include_isolated=True) == 2
+    assert components(np.empty((0, 2), dtype=int), 2, include_isolated=True) == 2
+
+
+def test_strict_bundle_export_checks_connectivity_without_repairs(tmp_path):
+    body, _ = _gap_body({1: "aorta", 2: "subclavian_artery_left"})
+    with pytest.raises(ValueError, match="2 components"):
+        body.export_patient_twin(tmp_path / "bundle", vessel_names=["aorta", "subclavian_artery_left"],
+                                 repair_body=False, require_connected_centerline=True)
+    assert not (tmp_path / "bundle").exists()
+
+
 def test_body_repair_fixes_meshes_in_place():
     mask = np.zeros((20, 20, 20), np.uint8)
     mask[2:14, 2:14, 2:14] = 1

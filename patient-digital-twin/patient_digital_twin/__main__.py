@@ -184,11 +184,12 @@ def run_pipeline(
     if workflow is not None:
         return workflow.run(body, output, format=format, vessel_names=vessel_names,
                             centerline_spacing_mm=centerline_spacing_mm,
-                            ct_exterior=format == 'bundle')
+                            ct_exterior=format == 'bundle', require_connected_centerline=True)
     if missing := [n for n in vessel_names if body.anatomy.structures[n].centerline is None]:
         body.extract_topology(names=missing, spacing_m=centerline_spacing_mm * 0.001)
     if format == "bundle":
-        return body.export_patient_twin(output, vessel_names=vessel_names, ct_exterior=True)
+        return body.export_patient_twin(output, vessel_names=vessel_names, ct_exterior=True,
+                                        require_connected_centerline=True)
     return body.export_to_usd(output)
 
 

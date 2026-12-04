@@ -190,6 +190,47 @@ def test_bundle_centerline_uses_ct_grid_and_stores_structure_graph(monkeypatch, 
     np.testing.assert_array_equal(prim.GetAttribute("centerline:edges").Get(), graph.edges)
 
 
+@pytest.mark.parametrize("refined", [False, True])
+@pytest.mark.parametrize("disconnected", [False, True])
+def test_bundle_pipeline_requires_connected_navigation(monkeypatch, tmp_path, capsys, refined, disconnected):
+    """NVBug 7198901: segmentation success must not publish an unusable navigation bundle."""
+    pytest.importorskip("vtk")
+    pytest.importorskip("pxr")
+    import yaml
+    from patient_digital_twin.workflow import PatientWorkflow
+
+    mask = np.zeros((45, 25, 45), np.uint8)
+    mask[8:13, 9:14, 4:40] = 1
+    if disconnected:
+        mask[28:33, 9:14, 4:40] = 1  # A second substantial piece, beyond the 5 mm gap repair.
+    affine = np.eye(4)
+    ct = tmp_path / "ct.nii.gz"
+    nib.save(nib.Nifti1Image(np.where(mask, 300, 40).astype(np.float32), affine), ct)
+    anatomy = segmentation_anatomy(nib.Nifti1Image(mask, affine), {1: "aorta"}, names=["aorta"])
+    monkeypatch.setattr(main.NVSegmentImporter, "to_anatomy_collection", lambda self, **kw: anatomy)
+    output = tmp_path / "bundle"
+    workflow = PatientWorkflow(cleanup=None, default_textures=False) if refined else None
+    options = dict(source="nvsegment", input=ct, classes=["aorta"], format="bundle",
+                   output=output, workflow=workflow)
+    if disconnected:
+        with pytest.raises(ValueError, match=r"aorta is disconnected \(2 components\).*legacy catheter solver"):
+            main.run_pipeline(**options)
+        assert not output.exists()
+        assert not list(tmp_path.glob(".patient-twin-*"))
+        if not refined:
+            with pytest.raises(SystemExit) as failure:
+                main.main(["--source", "nvsegment", "--input", str(ct), "--classes", "aorta",
+                           "--format", "bundle", "--output", str(output)])
+            assert failure.value.code == 2
+            error = capsys.readouterr().err
+            assert "2 components" in error and "No patient-twin bundle was published" in error
+            assert "Traceback" not in error
+            assert not output.exists()
+    else:
+        manifest = main.run_pipeline(**options)
+        assert yaml.safe_load(manifest.read_text())["quality"]["centerline_components"] == 1
+
+
 def test_cli_reports_an_unreadable_input_image_in_one_line(tmp_path, capsys):
     """An un-fetched Git LFS pointer in place of the CT ends in one error line, not a traceback."""
     ct = tmp_path / "ct.nii.gz"
