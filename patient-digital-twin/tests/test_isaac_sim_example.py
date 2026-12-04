@@ -54,3 +54,45 @@ def test_view_launches_simulation_app_with_the_settings(monkeypatch, tmp_path):
         isaac_sim.view_usd(stage, headless=True, frames=1)
     assert launched["extra_args"] == [isaac_sim.DL_DENOISER_OFF]
     assert launched["headless"] is True
+
+
+class _App:
+    """Records how the viewer closes Isaac Sim; the real close() ends the process (os._exit)."""
+
+    def __init__(self, config):
+        self.closes = []
+
+    def close(self, **kwargs):
+        self.closes.append(kwargs)
+
+
+def _view_failing_inside_isaac_sim(monkeypatch, tmp_path):
+    """Run view_usd with a SimulationApp whose Kit modules are missing, so the view fails after launch."""
+    apps = []
+
+    def simulation_app(config):
+        apps.append(_App(config))
+        return apps[-1]
+
+    monkeypatch.setitem(sys.modules, "isaacsim", types.SimpleNamespace(SimulationApp=simulation_app))
+    monkeypatch.setitem(sys.modules, "omni", None)
+    monkeypatch.setattr(isaac_sim, "_gpu_compute_capabilities", lambda: [])
+    stage = tmp_path / "s0011.usdc"
+    stage.write_bytes(b"")
+    with pytest.raises(ImportError):
+        isaac_sim.view_usd(stage, headless=True, frames=1)
+    return apps[0]
+
+
+def test_a_failed_view_closes_isaac_sim_with_exit_code_1(monkeypatch, tmp_path):
+    """close() ends the process, so the exit code must be given to it, not left to the exception (NVBug 7196603)."""
+    app = _view_failing_inside_isaac_sim(monkeypatch, tmp_path)
+    assert app.closes == [{"exit_code": 1}]
+
+
+def test_a_failed_view_prints_its_traceback_before_closing(monkeypatch, tmp_path, capsys):
+    """The error must be on the console before close() ends the process (NVBug 7196603)."""
+    _view_failing_inside_isaac_sim(monkeypatch, tmp_path)
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert "ImportError" in err or "ModuleNotFoundError" in err
