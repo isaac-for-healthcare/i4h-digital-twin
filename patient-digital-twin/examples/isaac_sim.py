@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import math
 import subprocess
+import sys
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -136,8 +138,16 @@ def view_usd(path: str | Path, *, headless: bool = False, frames: int = 0, scree
             app.update()
             rendered += 1
         print(f"Viewed {path}: {rendered} frames, metersPerUnit={unit}, bounds={bounds}", flush=True)
-    finally:
-        app.close()
+    except BaseException:
+        # SimulationApp.close() ends the process itself (os._exit with /app/fastShutdown), so an
+        # exception in flight never reaches Python's handler: the view would end with exit code 0
+        # and no message. Print it and exit non-zero here (NVBug 7196603).
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        app.close(exit_code=1)
+        raise
+    app.close()
 
 
 def main() -> None:
