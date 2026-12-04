@@ -27,7 +27,13 @@ def _check_usd_support():
     import bpy
 
     for operator, options in ((bpy.ops.wm.usd_import, USD_IMPORT_OPTIONS), (bpy.ops.wm.usd_export, USD_EXPORT_OPTIONS)):
-        missing = options.keys() - operator.get_rna_type().properties.keys()
+        try:
+            properties = operator.get_rna_type().properties.keys()
+        except KeyError:
+            # Blender built without USD (e.g. Ubuntu's blender package) has no USD operators at all.
+            raise RuntimeError(f'Blender {bpy.app.version_string} was built without USD import/export, which agent '
+                               'editing needs; set BLENDER_EXECUTABLE to a Blender with USD support') from None
+        missing = options.keys() - properties
         if missing:
             raise RuntimeError(f'Blender {bpy.app.version_string} lacks required USD options: {sorted(missing)}')
 
