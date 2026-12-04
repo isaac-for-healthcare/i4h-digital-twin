@@ -156,6 +156,7 @@ class HumanBody:
         skin_opacity: float = 0.15,
         repair_body: bool = True,
         max_gap_m: float | None = DEFAULT_MAX_GAP_M,
+        require_connected_centerline: bool = False,
     ) -> Path:
         """Write a new schema-2 bundle directory for i4h-workflows; returns its ``patient_twin.yaml``.
 
@@ -169,6 +170,8 @@ class HumanBody:
             repair_body / max_gap_m: Run ``repair`` first and bridge vessel gaps up to
                 ``max_gap_m`` meters before skeletonizing (recorded under the manifest's ``quality``).
 
+            require_connected_centerline: Reject disconnected navigation graphs before publication.
+
         Example:
             ``body.export_patient_twin("bundle", vessel_names=["aorta"], ct_exterior=True)``
         """
@@ -178,6 +181,7 @@ class HumanBody:
             self, output, patient_id=patient_id, vessel_names=tuple(vessel_names),
             world_from_scan_m=world_from_scan_m, ct_exterior=ct_exterior, skin_opacity=skin_opacity,
             repair_body=repair_body, max_gap_m=max_gap_m,
+            require_connected_centerline=require_connected_centerline,
         )
 
     def extract_topology(

@@ -77,7 +77,8 @@ class PatientWorkflow:
             ct_exterior: bool = False, topology_names: Sequence[str] = (),
             patient_id: str | None = None, world_from_scan_m=None,
             skin_opacity: float = 0.15, repair_body: bool = True,
-            max_gap_m: float | None = DEFAULT_MAX_GAP_M) -> Path:
+            max_gap_m: float | None = DEFAULT_MAX_GAP_M,
+            require_connected_centerline: bool = False) -> Path:
         """Clean, optionally edit and texture a copy of ``body``, then publish it to a new ``output``.
 
         The export keywords mean the same as for ``HumanBody.export_patient_twin``;
@@ -116,7 +117,8 @@ class PatientWorkflow:
                 format=format, vessel_names=list(vessel_names), centerline_spacing_mm=centerline_spacing_mm,
                 ct_exterior=ct_exterior, topology_names=list(topology_names), patient_id=patient_id,
                 world_from_scan_m=world_from_scan_m, skin_opacity=skin_opacity,
-                repair_body=repair_body, max_gap_m=max_gap_m))
+                repair_body=repair_body, max_gap_m=max_gap_m,
+                require_connected_centerline=require_connected_centerline))
         return self._complete(checkpoint, body, original_graphs, textures, root, resuming=False)
 
     @classmethod
@@ -208,7 +210,8 @@ class PatientWorkflow:
             manifest = body.export_patient_twin(
                 package, vessel_names=export['vessel_names'], ct_exterior=export['ct_exterior'],
                 patient_id=export['patient_id'], world_from_scan_m=export['world_from_scan_m'],
-                skin_opacity=export['skin_opacity'], repair_body=export['repair_body'], max_gap_m=export['max_gap_m'])
+                skin_opacity=export['skin_opacity'], repair_body=export['repair_body'], max_gap_m=export['max_gap_m'],
+                require_connected_centerline=export.get('require_connected_centerline', False))
             usd_files = [package / yaml.safe_load(manifest.read_text())['artifacts']['anatomy_usd'],
                          body.export_to_usd(package / 'human_body.usdc', repair_body=export['repair_body'])]
         else:

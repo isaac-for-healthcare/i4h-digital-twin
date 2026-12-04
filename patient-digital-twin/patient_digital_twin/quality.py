@@ -217,9 +217,11 @@ def bridge_label_gaps(
     return out, bridges
 
 
-def components(edges: ArrayLike, count: int) -> int:
-    """Number of connected components among the ``count`` points that have edges."""
+def components(edges: ArrayLike, count: int, *, include_isolated: bool = False) -> int:
+    """Count graph components; optionally include points without edges."""
     e = np.asarray(edges, np.int64).reshape(-1, 2)
+    if include_isolated:
+        return len(np.unique(_components(e, count)))
     if not len(e):
         return 0
     used = np.unique(e)
