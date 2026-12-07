@@ -121,9 +121,23 @@ def test_generation_with_demographics_seed_and_grid(monkeypatch, tmp_path, in_pr
     assert importer.ct_scan.metadata["source"]["commit"] == "0" * 40
 
 
+@pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
+def test_generation_keeps_upstream_save_mem_unless_turned_off(monkeypatch, machine):
+    """NVBug 7201623: skipping MAISI's cache releases is an opt-in experiment on every host."""
+    import platform
+
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    importer = NVGenerateImporter()
+    assert importer.save_mem is True and importer.options == {}  # Upstream's default options.
+    importer = NVGenerateImporter(save_mem=False)
+    assert importer.save_mem is False and importer.options == {"save_mem": False}
+
+
 @pytest.mark.parametrize(
     "options, message",
     [
+        ({"save_mem": "no"}, "save_mem"),
+        ({"save_mem": None}, "save_mem"),
         ({"demographics": {"height": 170}}, "not trained on height"),
         ({"demographics": {"bmi": 24, "weight": 70}}, "not both"),
         ({"demographics": {}}, "at least one"),
@@ -235,10 +249,13 @@ def test_simple_rejects_unsupported_formats(tmp_path):
         SimpleImporter({"colon": tmp_path / "mesh.usda"}).to_anatomy_collection()
 
 
+# "renamed": save_mem=False with a MONAI that no longer has the private helper.
+@pytest.mark.parametrize("save_mem", [True, False, "renamed"])
 @pytest.mark.parametrize("demographics", [False, True])
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("data_dir_set", [True, False])
-def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_path, fail, data_dir_set, demographics):
+def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_path, capsys, fail, data_dir_set,
+                                                              demographics, save_mem):
     root = tmp_path / "upstream"
     (root / "configs").mkdir(parents=True)
     # As upstream: dataset paths are relative to MONAI_DATA_DIRECTORY, not the checkout.
@@ -280,6 +297,25 @@ def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_p
         return labels[:1]
 
     scripts.sample.filter_mask_with_organs = original_filter
+    # MONAI's MAISI autoencoder releases the CUDA cache through this module function (NVBug 7201623).
+    releases = []
+
+    def original_empty_cache(save_mem):
+        releases.append(save_mem)
+
+    maisi = ModuleType("monai.apps.generation.maisi.networks.autoencoderkl_maisi")
+    if save_mem != "renamed":
+        maisi._empty_cuda_cache = original_empty_cache
+    parent = None
+    for name in ("monai", "monai.apps", "monai.apps.generation", "monai.apps.generation.maisi",
+                 "monai.apps.generation.maisi.networks"):
+        package = ModuleType(name)
+        if parent is not None:
+            setattr(parent, name.rsplit(".", 1)[1], package)
+        monkeypatch.setitem(sys.modules, name, package)
+        parent = package
+    parent.autoencoderkl_maisi = maisi
+    monkeypatch.setitem(sys.modules, maisi.__name__, maisi)
 
     def infer():
         environment = json.loads(Path(sys.argv[sys.argv.index("-e") + 1]).read_text())
@@ -307,6 +343,9 @@ def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_p
         np.testing.assert_array_equal(
             scripts.sample.filter_mask_with_organs(labels, [1]), labels
         )
+        if save_mem != "renamed":
+            maisi._empty_cuda_cache(True)  # As every MAISI split and norm layer does while decoding.
+            assert releases == ([True] if save_mem is True else [])
         if fail:
             raise RuntimeError("generation failed")
         output = Path(environment["output_dir"])
@@ -323,8 +362,10 @@ def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_p
     scripts.inference.main = infer
     monkeypatch.setitem(sys.modules, "scripts", scripts)
     mask, ct = tmp_path / "mask.nii.gz", tmp_path / "ct.nii.gz"
-    options = {"demographics": [["age", 55.0], ["sex", "M"], ["bmi", 24.5]], "spacing": [1.9, 1.9, 2.5]}
-    monkeypatch.setattr(sys, "argv", ["worker", "12", str(mask), str(ct)] + ([json.dumps(options)] if demographics else []))
+    options = {"demographics": [["age", 55.0], ["sex", "M"], ["bmi", 24.5]], "spacing": [1.9, 1.9, 2.5]} if demographics else {}
+    if save_mem is not True:
+        options["save_mem"] = False
+    monkeypatch.setattr(sys, "argv", ["worker", "12", str(mask), str(ct)] + ([json.dumps(options)] if options else []))
     monkeypatch.chdir(root)
     original_argv = sys.argv
     # The separate-process path runs this exact source with `python -c`.
@@ -337,6 +378,12 @@ def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_p
     assert sys.argv is original_argv
     assert scripts.sample.filter_mask_with_organs is original_filter
     assert scripts.inference.torch.load is original_load
+    if save_mem == "renamed":
+        # Decodes as upstream does instead of failing on aarch64 only.
+        assert not hasattr(maisi, "_empty_cuda_cache")
+        assert "save_mem=False is ignored" in capsys.readouterr().err
+    else:
+        assert maisi._empty_cuda_cache is original_empty_cache
     assert os.environ.get("MONAI_DATA_DIRECTORY") == (str(data_dir) if data_dir_set else None)
     if fail:
         assert not mask.exists() and not ct.exists()

@@ -424,7 +424,9 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     ``options`` is a JSON object. ``demographics`` (upstream ``[[name, value], ...]`` pairs)
     conditions the mask diffusion on patient characteristics instead of the reference
     liver size, and needs only the model weights. ``spacing`` (mm) and ``output_size``
-    (voxels) replace upstream's default output grid.
+    (voxels) replace upstream's default output grid. ``"save_mem": false`` stops MONAI's
+    MAISI autoencoder from emptying the CUDA cache after every split and norm layer
+    (``NVGenerateImporter.save_mem``); the computation is unchanged.
     """
     import json
     import os
@@ -458,11 +460,26 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     environment["output_dir"] = str(folder / "generated")
     (folder / "environment.json").write_text(json.dumps(environment))
     (folder / "inference.json").write_text(json.dumps(config))
+    maisi: Any = None  # Local annotations are not evaluated, so the -c worker needs no typing import.
+    original_empty_cache = None
+    if settings.get("save_mem", True) is False:
+        from monai.apps.generation.maisi.networks import autoencoderkl_maisi
+
+        # Called by name from every MAISI block, so replacing the module function covers them all.
+        # It is private to MONAI: if a release renames it, decode as upstream does rather than fail.
+        original_empty_cache = getattr(autoencoderkl_maisi, "_empty_cuda_cache", None)
+        if original_empty_cache is None:
+            print("warning: this MONAI has no autoencoderkl_maisi._empty_cuda_cache; save_mem=False is ignored "
+                  "and the CT decode empties the CUDA cache as upstream does", file=sys.stderr)
+        else:
+            maisi = autoencoderkl_maisi
     # Upstream keeps only the conditioning organ in its saved mask; keep every label.
     original_filter, original_argv = sample.filter_mask_with_organs, sys.argv
     original_root = os.environ.get("MONAI_DATA_DIRECTORY")
     original_load = inference.torch.load
     sample.filter_mask_with_organs = lambda labels, organs: labels
+    if maisi is not None:
+        maisi._empty_cuda_cache = lambda save_mem: None
 
     def load_with_tensor_scale_factor(*args, **kwargs):
         # mask_generation_diffusion_unet_v2.pt stores scale_factor as a float, but upstream inference calls
@@ -481,6 +498,8 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     finally:
         sample.filter_mask_with_organs, sys.argv = original_filter, original_argv
         inference.torch.load = original_load
+        if maisi is not None:
+            maisi._empty_cuda_cache = original_empty_cache
         if original_root is None:
             os.environ.pop("MONAI_DATA_DIRECTORY", None)
         else:
@@ -564,6 +583,7 @@ class NVGenerateImporter:
         seed: int | None = None,
         spacing: Iterable[float] | None = None,
         output_size: Iterable[int] | None = None,
+        save_mem: bool = True,
     ) -> None:
         """Configure generation; nothing runs until ``to_anatomy_collection``.
 
@@ -576,6 +596,14 @@ class NVGenerateImporter:
             seed: Seed for every generation (default: a fresh random seed per call).
             spacing / output_size: Output grid in mm and voxels (default: upstream
                 ``configs/config_infer.json``, 256³ voxels at 1.5 x 1.5 x 2.0 mm).
+            save_mem: Let MONAI's MAISI autoencoder empty the CUDA cache after every split and
+                norm layer while decoding (upstream's default, ``True``). ``False`` skips those
+                releases: the output is unchanged, but the process running inference keeps that
+                memory reserved after decoding (measured on an x86 RTX PRO 6000: 11.1 instead of
+                9.7 GiB peak reserved for one decode window, which took 0.38 instead of 0.57 s). An
+                experiment for aarch64 hosts such as DGX Station GB300, where the decode is far
+                slower than on x86 and these releases are the suspected cause (NVBug 7201623); its
+                effect there has not been measured.
         """
         self.root = Path(source_root or os.environ.get("NV_GENERATE_ROOT", ".")).resolve()
         self.python_executable = python_executable
@@ -589,6 +617,12 @@ class NVGenerateImporter:
                 if len(grid) != 3 or not all(0 < v < np.inf for v in grid):
                     raise ValueError(f"{key} needs three positive values")
                 self.options[key] = grid
+        if not isinstance(save_mem, bool):
+            raise ValueError("save_mem must be True or False")
+        #: Whether MAISI empties the CUDA cache while decoding.
+        self.save_mem = save_mem
+        if not save_mem:
+            self.options["save_mem"] = False  # Absent means upstream's default, so default options are unchanged.
         self._fixed_seed = seed
         self.seed: int | None = None
         self.ct_scan: ScanVolume | None = None

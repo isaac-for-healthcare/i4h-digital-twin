@@ -6,6 +6,7 @@
 import json
 import math
 import sys
+from concurrent.futures import Future
 from pathlib import Path
 
 import nibabel as nib
@@ -217,9 +218,40 @@ def test_process_patient_records_failures_and_resumes(monkeypatch, tmp_path):
     record = generate_cohort.process_patient(job)
     assert record["status"] == "failed" and record["error"] == "RuntimeError: no GPU"
     assert calls == [{"source_root": str(tmp_path), "python_executable": None, "demographics": job["demographics"],
-                      "seed": 5, "spacing": [1.9, 1.9, 2.5], "output_size": [256, 256, 256]}]
+                      "seed": 5, "spacing": [1.9, 1.9, 2.5], "output_size": [256, 256, 256], "save_mem": True}]
     assert "no GPU" in (tmp_path / "P0000/pipeline.log").read_text()
     assert generate_cohort.process_patient(job) == record and len(calls) == 1  # Resumed from record.json.
+
+
+@pytest.mark.parametrize("flag, expected", [([], True), (["--save-mem"], True), (["--no-save-mem"], False)])
+def test_save_mem_flag_reaches_the_importer(monkeypatch, tmp_path, flag, expected):
+    """NVBug 7201623: --no-save-mem opts in to skipping MAISI's cache releases; upstream's is the default."""
+    import generate_cohort
+
+    jobs = []
+
+    class Pool:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def submit(self, function, job):
+            jobs.append(job)
+            done = Future()
+            done.set_result({"id": job["patient"]["id"], "status": "ok", "patient": job["patient"],
+                             "timings_s": {"total": 1.0}})
+            return done
+
+    monkeypatch.setattr(generate_cohort, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(generate_cohort, "checkout_commit", lambda root: None)
+    assert generate_cohort.main(["--output", str(tmp_path / "cohort"), "--count", "2",
+                                 "--source-root", str(tmp_path), *flag]) == 0
+    assert [job["save_mem"] for job in jobs] == [expected] * 2
 
 
 def test_generate_run_continues_a_sample_only_cohort(tmp_path):

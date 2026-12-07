@@ -32,6 +32,7 @@ def test_named_selection_uses_native_ids_and_limits_meshes():
         ({"source": "nvgenerate", "modality": "MR"}, "CT only"),
         ({"input": "ct.nii.gz", "demographics": {"bmi": 30}}, "nvgenerate only"),
         ({"input": "ct.nii.gz", "seed": 3}, "nvgenerate only"),
+        ({"input": "ct.nii.gz", "save_mem": False}, "nvgenerate only"),
         ({"source": "nvgenerate", "demographics": {"height": 180}}, "height"),
         ({"input": "ct.nii.gz", "allow_disconnected_centerline": True}, "bundle output only"),
     ],
@@ -53,6 +54,7 @@ def test_cli_parses_demographics_and_seed(tmp_path):
         "--demographics", "age=55", "sex=F", "BMI=31.5", "--seed", "7",
     ]))
     assert args["demographics"] == [("age", 55.0), ("sex", "F"), ("bmi", 31.5)] and args["seed"] == 7
+    assert args["save_mem"] is True  # Upstream's CT decode unless --no-save-mem (NVBug 7201623).
     assert main.demographic("weight = 72") == ("weight", 72.0)
     for bad in ("bmi", "bmi=", "=3", "age=old"):
         with pytest.raises(main.argparse.ArgumentTypeError):
@@ -63,14 +65,19 @@ def test_nvgenerate_passes_demographics_and_seed(monkeypatch, tmp_path):
     seen = {}
 
     def generate(self, *, names):
-        seen.update(demographics=self.demographics, seed=self._fixed_seed, names=names)
+        seen.update(demographics=self.demographics, seed=self._fixed_seed, names=names, save_mem=self.save_mem)
         raise RuntimeError("stop after configuration")
 
     monkeypatch.setattr(main.NVGenerateImporter, "to_anatomy_collection", generate)
     with pytest.raises(RuntimeError, match="stop after configuration"):
         main.run_pipeline(source="nvgenerate", classes=["aorta"], output=tmp_path / "p.usdc",
                           demographics=[("sex", "F"), ("bmi", 31.5)], seed=7)
-    assert seen == {"demographics": [["sex", "F"], ["bmi", 31.5]], "seed": 7, "names": ("aorta",)}
+    assert seen == {"demographics": [["sex", "F"], ["bmi", 31.5]], "seed": 7, "names": ("aorta",), "save_mem": True}
+    # NVBug 7201623: the CLI's --no-save-mem reaches the importer.
+    with pytest.raises(RuntimeError, match="stop after configuration"):
+        main.main(["--source", "nvgenerate", "--classes", "aorta", "--output", str(tmp_path / "q.usdc"),
+                   "--no-save-mem"])
+    assert seen["save_mem"] is False
 
 
 @pytest.mark.parametrize("modality", ["CT", "MR"])

@@ -105,6 +105,7 @@ def run_pipeline(
     series_uid: str | None = None,
     demographics: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
     seed: int | None = None,
+    save_mem: bool = True,
     workflow: PatientWorkflow | None = None,
     allow_disconnected_centerline: bool = False,
 ) -> Path:
@@ -122,6 +123,8 @@ def run_pipeline(
         series_uid: DICOM series to use when a directory contains several.
         demographics / seed: nvgenerate only. Patient characteristics such as
             ``{"age": 55, "sex": "F", "bmi": 31}`` (see ``NVGenerateImporter``) and a fixed seed.
+        save_mem: nvgenerate only. ``False`` stops the CT decode from emptying the CUDA cache after
+            every layer (``NVGenerateImporter`` ``save_mem``; an experiment for DGX Station GB300).
         workflow: Optional ``PatientWorkflow`` that refines the body and writes the output instead.
         allow_disconnected_centerline: Publish a bundle whose navigation centerline has more than
             one component, with a warning, instead of refusing it. For consumers that handle
@@ -157,6 +160,7 @@ def run_pipeline(
         (source == "nvgenerate" and modality != "CT", "nvgenerate currently generates CT only"),
         (source != "nvgenerate" and (demographics is not None or seed is not None),
          "demographics and seed apply to nvgenerate only"),
+        (source != "nvgenerate" and not save_mem, "save_mem applies to nvgenerate only"),
         (allow_disconnected_centerline and format != "bundle",
          "allow_disconnected_centerline applies to bundle output only"),
     ):
@@ -177,7 +181,8 @@ def run_pipeline(
         scan, source_path = (scan, str(input_path)) if modality == "CT" else (None, None)
     else:
         generator = NVGenerateImporter(source_root=source_root, python_executable=sys.executable,
-                                       demographics=None if demographics is None else dict(demographics), seed=seed)
+                                       demographics=None if demographics is None else dict(demographics), seed=seed,
+                                       save_mem=save_mem)
         anatomy = generator.to_anatomy_collection(names=None if all_classes else names)
         scan = generator.ct_scan
     if all_classes:
@@ -236,6 +241,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--demographics", nargs="+", type=demographic, metavar="KEY=VALUE",
                         help="nvgenerate: patient characteristics, e.g. age=55 sex=F bmi=31 (bmi or weight)")
     result.add_argument("--seed", type=int, help="nvgenerate: fixed generation seed (default: random)")
+    result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
+                        help="nvgenerate: empty the CUDA cache after every layer of the CT decode, as upstream "
+                             "does (default). --no-save-mem is an experiment for slow decodes on DGX Station GB300")
     result.add_argument("--allow-disconnected-centerline", action="store_true",
                         help="bundle: publish a navigation centerline with several components, with a warning, "
                              "instead of failing (for consumers that handle disconnected graphs)")

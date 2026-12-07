@@ -235,6 +235,16 @@ HF_HUB_OFFLINE=1 python tutorials/cohort_generation/generate_cohort.py \
   --source-root ~/NV-Generate-CTMR --python ~/NV-Generate-CTMR/.venv/bin/python
 ```
 
+On x86 the 500 patients take about 3 hours (62 s per patient on an RTX PRO 6000; 66 to
+75 s on QA's x86 server). On a DGX Station (GB300) QA measured 16.4 hours, and DGX Spark
+was slower still ([run time by platform](REPORT.md#run-time-by-platform)). The extra time
+goes to the CT autoencoder decode, where MONAI empties the CUDA cache after every split and
+norm layer. Those cache releases are the suspected cause, but this has not been confirmed.
+`--no-save-mem` skips them, as an experiment: it does not change the generated CT, but each
+generation process keeps its cached GPU memory, about 1.4 GiB more at peak in an x86
+measurement. On DGX Spark, where the GPU shares the 128 GB system memory, try it with fewer
+workers first.
+
 Rerun the same command to resume after an interruption: patients with a
 `record.json` are skipped. Every patient folder holds:
 
