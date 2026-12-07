@@ -6,9 +6,6 @@ centerlines, attached CT, and OpenUSD or i4h-workflows bundle export.
 
 ![Raw segmentation to cleaned, textured, and agent-refined abdominal anatomy](docs/images/abdomen_3stage.jpg)
 
-From raw segmentation meshes to smoothed, TRELLIS.2-textured, and
-Blender-agent-refined anatomy.
-
 ```mermaid
 flowchart LR
     S["Segmentation or CT/MR"] --> I["Import / Segment"] --> B["HumanBody"]
@@ -265,18 +262,13 @@ assert vessel_stiffness("femoral_artery_left").young_modulus_kpa == 800.0
 
 ## 5. Refine, edit, and texture
 
-Raw segmentation meshes often have voxel stair-stepping, disconnected vessel
-branches, or fused bowel loops. `PatientWorkflow` wraps export with
-checkpointed, resumable refinement:
-
-```text
-mesh repair → surface cleanup → optional Blender agent edit → optional TRELLIS.2 texturing → centerlines & export
-```
+`PatientWorkflow` adds optional surface cleanup, reference-guided Blender agent
+editing (Claude or Codex), and TRELLIS.2 PBR texturing around export.
 
 ### Surface cleanup
 
-Volume-preserving windowed-sinc smoothing and small-hole filling run on CPU with
-the base `pipeline` extra (continuing with `body` from steps 1–3):
+Windowed-sinc smoothing and small-hole filling run on CPU with the `pipeline`
+extra (continuing with `body` from steps 1–3):
 
 ```python
 from patient_digital_twin import CleanupOptions, PatientWorkflow
@@ -286,73 +278,40 @@ cleaned = PatientWorkflow(cleanup=CleanupOptions(hole_radius_mm=2.0)).run(
 )
 ```
 
-### Vascular repair and PBR texturing
+### Agentic repair, refinement, and texturing
 
-![Systemic and portal vasculature before repair, after correction, and with PBR textures](docs/images/vessels_3stage.png)
-
-For vessels with gaps or detached branches, `--agent-task repair` (or
-`complete`) drives Claude or Codex in Blender against the patient CT directly to
-bridge discontinuities, seat branch ostia, and remove ectopic fragments.
-`--default-textures` then synthesizes organ-specific PBR materials with
-TRELLIS.2 without changing mesh geometry:
+Pass an anatomical reference (`--anatomy-reference ORGAN=REF`, a built-in HRA /
+VOXEL-MAN ID or local `.glb`) with `--agent-task` (`repair`, `complete`,
+`refine`, or `texture`), and `--default-textures` for TRELLIS.2 PBR materials:
 
 ```bash
+# Clean, repair vessels with a reference, and apply PBR textures
 python -m patient_digital_twin \
   --source nvsegment --input ct.nii.gz \
   --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
   --classes aorta subclavian_artery_left iliac_artery_left iliac_artery_right \
   --cleanup --agent-task repair \
+  --anatomy-reference aorta=hra-blood-vasculature-male-v1.3 \
   --agent-target aorta subclavian_artery_left iliac_artery_left iliac_artery_right \
   --blender-mode virtual --allow-blender-code \
   --default-textures --format bundle --output ./output/vessels_refined
-```
 
-![Close-up comparison of raw vascular segmentation versus reconstructed and textured aortic arch, IVC, and iliac bifurcations](docs/images/vessel_repair_showcase.jpg)
-
-### Organ refinement, completion, and standalone editing
-
-![Close-up comparison of clean and textured organs versus agentic refinement across liver, colon, and small bowel](docs/images/organ_refinement_showcase.jpg)
-
-Use `--agent-task refine` to resolve stair-stepping, cartilage shards, pinched
-lumens, and fused small-bowel coils; use `--agent-task complete` with a built-in
-HRA or VOXEL-MAN reference (`--anatomy-reference ORGAN=REF`) to reconstruct
-missing sections of non-vessel organs. You can also edit an already-exported USD
-or bundle with `patient-digital-twin-agent`, or pass the same refinement flags
-to `examples/pipeline.py` for local masks:
-
-```bash
-# Refine abdominal organs and apply default TRELLIS.2 textures
-python -m patient_digital_twin \
-  --source nvsegment --input ct.nii.gz \
-  --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
-  --classes all --cleanup \
-  --agent-task refine --agent-target liver colon small_bowel \
-  --blender-mode virtual --allow-blender-code \
-  --default-textures --format usd --output ./output/abdomen_refined.usdc
-
-# Complete a colon against a built-in anatomical reference
-python -m patient_digital_twin \
-  --source nvsegment --input ct.nii.gz \
-  --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
-  --classes colon --cleanup \
-  --agent-task complete --anatomy-reference colon=voxel-man-colon-male-15882019 \
-  --blender-mode virtual --allow-blender-code \
-  --format usd --output ./output/colon_complete.usdc
-
-# Free-form edit on an existing USD or bundle (Claude or Codex)
+# Edit an existing USD or bundle directly
 patient-digital-twin-agent --backend codex --allow-blender-code \
-  --input ./output/s0011_aorta/patient_twin.yaml --output ./output/edited \
-  'Smooth the liver surface and restore haustral folds on the descending colon.'
+  --input ./output/s0011/patient_twin.yaml --output ./output/edited \
+  --agent-task repair --anatomy-reference colon=voxel-man-colon-male-15882019
 ```
 
-Install the optional `editing` and `texture` extras and run
-`patient-digital-twin setup editing` / `setup texture` first
-([backend setup](docs/environment.md)). Because agent editing runs generated
-Python inside Blender, it requires `--allow-blender-code` (or
-`I4H_ALLOW_BLENDER_CODE=1`) and trusted inputs. Interrupted runs keep their
-checkpoint for `patient-digital-twin resume --workspace RUN_DIR`. See
-[refinement and agent editing](docs/refinement.md) for all tasks, references,
-custom `--texture` overrides, and security details.
+![Systemic and portal vasculature before repair, after correction, and with PBR textures](docs/images/vessels_3stage.png)
+
+![Close-up of raw vascular segmentation versus reconstructed and textured vasculature](docs/images/vessel_repair_showcase.jpg)
+
+![Close-up of clean and textured organs versus agentic refinement across liver, colon, and small bowel](docs/images/organ_refinement_showcase.jpg)
+
+Requires the `editing` / `texture` extras ([backend setup](docs/environment.md)).
+Agent editing runs Python inside Blender (opt in with `--allow-blender-code` or
+`I4H_ALLOW_BLENDER_CODE=1`); see [refinement and agent editing](docs/refinement.md)
+for tasks, built-in references, custom tiles, recovery (`resume`), and security.
 
 ## DICOM and reproducible volume artifacts
 
