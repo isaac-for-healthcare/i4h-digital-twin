@@ -30,10 +30,12 @@ from typing import Any
 
 import nibabel as nib
 import numpy as np
+import yaml
 from nibabel.filebasedimages import ImageFileError
 
 from . import scan_volume
 from ._refinement_cli import add_refinement_arguments, pop_refinement_workflow
+from ._workflow_checkpoint import Checkpoint
 from .agent import BACKENDS, BLENDER_MODES, AssetValidationError
 from .anatomy import CATALOG, canonical_name, is_vessel
 from .body import HumanBody
@@ -103,7 +105,9 @@ def run_pipeline(
     series_uid: str | None = None,
     demographics: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
     seed: int | None = None,
+    save_mem: bool = True,
     workflow: PatientWorkflow | None = None,
+    allow_disconnected_centerline: bool = False,
 ) -> Path:
     """Run NV-Segment or NV-Generate and export only the requested anatomy.
 
@@ -119,7 +123,14 @@ def run_pipeline(
         series_uid: DICOM series to use when a directory contains several.
         demographics / seed: nvgenerate only. Patient characteristics such as
             ``{"age": 55, "sex": "F", "bmi": 31}`` (see ``NVGenerateImporter``) and a fixed seed.
+        save_mem: nvgenerate only. ``False`` stops the CT decode from emptying the CUDA cache after
+            every layer (``NVGenerateImporter`` ``save_mem``; an experiment for DGX Station GB300).
         workflow: Optional ``PatientWorkflow`` that refines the body and writes the output instead.
+        allow_disconnected_centerline: Publish a bundle whose navigation centerline has more than
+            one component, with a warning, instead of refusing it. For consumers that handle
+            disconnected graphs themselves (i4h-workflows builds the legacy solver's vessel wall
+            from the piece the catheter route runs through); the manifest records the count as
+            ``quality.centerline_components``.
 
     Returns:
         The written USD path, or the bundle's ``patient_twin.yaml``.
@@ -149,6 +160,9 @@ def run_pipeline(
         (source == "nvgenerate" and modality != "CT", "nvgenerate currently generates CT only"),
         (source != "nvgenerate" and (demographics is not None or seed is not None),
          "demographics and seed apply to nvgenerate only"),
+        (source != "nvgenerate" and not save_mem, "save_mem applies to nvgenerate only"),
+        (allow_disconnected_centerline and format != "bundle",
+         "allow_disconnected_centerline applies to bundle output only"),
     ):
         if failed:
             raise ValueError(message)
@@ -167,7 +181,8 @@ def run_pipeline(
         scan, source_path = (scan, str(input_path)) if modality == "CT" else (None, None)
     else:
         generator = NVGenerateImporter(source_root=source_root, python_executable=sys.executable,
-                                       demographics=None if demographics is None else dict(demographics), seed=seed)
+                                       demographics=None if demographics is None else dict(demographics), seed=seed,
+                                       save_mem=save_mem)
         anatomy = generator.to_anatomy_collection(names=None if all_classes else names)
         scan = generator.ct_scan
     if all_classes:
@@ -181,16 +196,32 @@ def run_pipeline(
     body = HumanBody(anatomy)
     if scan is not None:
         body.attach_scan(scan, source_path=source_path)
+    connected = not allow_disconnected_centerline
     if workflow is not None:
-        return workflow.run(body, output, format=format, vessel_names=vessel_names,
-                            centerline_spacing_mm=centerline_spacing_mm,
-                            ct_exterior=format == 'bundle', require_connected_centerline=True)
-    if missing := [n for n in vessel_names if body.anatomy.structures[n].centerline is None]:
-        body.extract_topology(names=missing, spacing_m=centerline_spacing_mm * 0.001)
-    if format == "bundle":
-        return body.export_patient_twin(output, vessel_names=vessel_names, ct_exterior=True,
-                                        require_connected_centerline=True)
-    return body.export_to_usd(output)
+        result = workflow.run(body, output, format=format, vessel_names=vessel_names,
+                              centerline_spacing_mm=centerline_spacing_mm,
+                              ct_exterior=format == 'bundle', require_connected_centerline=connected)
+    else:
+        if missing := [n for n in vessel_names if body.anatomy.structures[n].centerline is None]:
+            body.extract_topology(names=missing, spacing_m=centerline_spacing_mm * 0.001)
+        if format != "bundle":
+            return body.export_to_usd(output)
+        result = body.export_patient_twin(output, vessel_names=vessel_names, ct_exterior=True,
+                                          require_connected_centerline=connected)
+    if format == "bundle" and vessel_names and not connected:
+        _warn_disconnected(result, vessel_names)
+    return result
+
+
+def _warn_disconnected(manifest: Path, vessel_names: Sequence[str]) -> None:
+    """Print a warning when a bundle built with ``--allow-disconnected-centerline`` is disconnected."""
+    count = (yaml.safe_load(manifest.read_text()).get("quality") or {}).get("centerline_components")
+    if count is not None and count != 1:
+        print(f"warning: navigation centerline for {', '.join(vessel_names)} has {count} components "
+              f"(quality.centerline_components: {count} in {manifest}). The legacy catheter solver "
+              "refuses a disconnected graph unless the runtime loading the bundle handles it; "
+              "i4h-workflows builds the vessel wall from the piece the catheter route runs through.",
+              file=sys.stderr)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -210,6 +241,12 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--demographics", nargs="+", type=demographic, metavar="KEY=VALUE",
                         help="nvgenerate: patient characteristics, e.g. age=55 sex=F bmi=31 (bmi or weight)")
     result.add_argument("--seed", type=int, help="nvgenerate: fixed generation seed (default: random)")
+    result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
+                        help="nvgenerate: empty the CUDA cache after every layer of the CT decode, as upstream "
+                             "does (default). --no-save-mem is an experiment for slow decodes on DGX Station GB300")
+    result.add_argument("--allow-disconnected-centerline", action="store_true",
+                        help="bundle: publish a navigation centerline with several components, with a warning, "
+                             "instead of failing (for consumers that handle disconnected graphs)")
     add_refinement_arguments(result)
     return result
 
@@ -276,6 +313,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = PatientWorkflow.resume(
                 args.workspace, output=args.output, edited_asset=args.edited_asset, agent_overrides=overrides
             )
+            if result.suffix == '.yaml':  # A bundle manifest; resume never runs run_pipeline's warning.
+                export = Checkpoint.load(Path(args.workspace).expanduser().resolve()).state['export']
+                if export['vessel_names'] and not export.get('require_connected_centerline', False):
+                    _warn_disconnected(result, export['vessel_names'])
         else:
             options = vars(cli.parse_args(argv))
             workflow = pop_refinement_workflow(options)

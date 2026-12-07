@@ -67,11 +67,18 @@ This tutorial covers the essential methods for acquiring or creating 3D models o
 
         2. How to convert CAD into OpenUSD using Isaac Sim:
            1. Download the CAD file
-           2. Open latest Isaac Sim (v 5.0.0)
+           2. Open Isaac Sim (6.0.1, the version the links in this guide document)
            3. Search the file
            4. Right click on the file, then Convert to USD
            5. The converted USD file appears in the stage; locate originals nearby.
            6. If needed, assign materials/shaders
+
+           **Known issue (NVBug 7145359):** the conversion runs in Isaac Sim's own CAD Converter (`omni.kit.converter.hoops_core`), which currently fails on some hosts:
+
+           * x86_64 with Isaac Sim 6.0.1: the process exits during conversion with `undefined symbol: _ZN13OdConstStringC1EPKw` in the converter's `libTD_DbCore.so`. With Isaac Sim 6.2.0 the symbol error is gone, but the converter still crashes and writes no USD.
+           * DGX Station (GB300), and sometimes DGX Spark, with Isaac Sim 6.0.1: the full app (`isaacsim.exp.full.kit`, which carries the converter) aborts at start with `Cannot calculate frequency: TSC ran backwards`. Isaac Sim 6.2.0 starts and converts on DGX Station.
+
+           These are upstream Isaac Sim / CAD Converter failures; no i4h code runs in this step. Until a fixed release, convert on a host where the converter completes (in QA: DGX Spark with 6.0.1, DGX Station with 6.2.0) and copy the USD next to the CAD file.
 
            ![Export CAD model GIF](https://developer.download.nvidia.com/assets/Clara/i4h/operating_room/export_CAD_model.gif)
 

@@ -110,8 +110,10 @@ def process_patient(job: Mapping[str, Any]) -> dict[str, Any]:
             generator = NVGenerateImporter(
                 source_root=job["source_root"], python_executable=job["python"], demographics=job["demographics"],
                 seed=patient["seed"], spacing=job["spacing"], output_size=job["output_size"],
+                save_mem=job.get("save_mem", True),
             )
             anatomy = generator.to_anatomy_collection()  # Every catalog structure present in the labels.
+            record["save_mem"] = generator.save_mem  # NVBug 7201623: compare run times with and without.
             timings["generate_and_mesh"] = round(time.perf_counter() - started, 1)
             nib.save(generator.label_image, folder / "labels.nii.gz")
             nib.save(ct_nifti(generator.ct_scan), folder / "ct.nii.gz")
@@ -200,6 +202,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--bundle-vessels", nargs="*", default=["aorta"],
                         help="Vessels rasterized with navigation centerlines in each bundle (default aorta)")
     result.add_argument("--centerline-spacing-mm", type=float, default=1.5)
+    result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
+                        help="Empty the CUDA cache after every layer of the CT decode, as upstream does (default). "
+                             "--no-save-mem is an experiment for slow decodes on DGX Station GB300")
     result.add_argument("--sample-only", action="store_true", help="Write cohort.json/csv without generating")
     return result
 
@@ -231,7 +236,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     jobs = [{"folder": str(output / "patients" / p["id"]), "patient": p, "demographics": spec.demographics(p),
              "source_root": str(source_root), "python": args.python, "spacing": list(args.spacing),
              "output_size": list(args.output_size), "bundle_vessels": list(args.bundle_vessels),
-             "centerline_spacing_mm": args.centerline_spacing_mm} for p in patients]
+             "centerline_spacing_mm": args.centerline_spacing_mm, "save_mem": args.save_mem} for p in patients]
     pending = [job for job in jobs if not (Path(job["folder"]) / "record.json").is_file()]
     print(f"{len(jobs) - len(pending)} done, {len(pending)} to process with {args.workers} worker(s)")
     started, failures = time.time(), 0

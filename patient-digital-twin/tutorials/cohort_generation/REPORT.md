@@ -14,8 +14,10 @@ data (CTs, labels, and bundles, 50 GB) is not in the repository.
 
 - **Every patient ran end to end.** All 500 CTs were generated and went through the whole
   pipeline: meshing a median of 112 structures (1.3 million triangles) per patient, vessel
-  centerlines, bundle export, and quality metrics. The run took 2.9 hours on one GPU with
-  three patients in parallel, 62 s per patient, and 92 MB per bundle.
+  centerlines, bundle export, and quality metrics. The run took 2.9 hours on one x86 GPU
+  (RTX PRO 6000 Blackwell) with three patients in parallel, 62 s per patient, and 92 MB per
+  bundle. A DGX Station (GB300) took 16.4 hours for the same run
+  ([run time by platform](#run-time-by-platform)).
 - **217 of 500 twins (43%) pass every check.** Mesh topology is the largest blocker: 191
   patients have a core organ mesh that is not a closed surface. All 2,744 non-closed meshes
   in the cohort come from one defect: scikit-image's marching cubes emits back-to-back
@@ -67,6 +69,29 @@ data (CTs, labels, and bundles, 50 GB) is not in the repository.
 Median time per patient, with three in parallel: 51.8 s to generate and mesh, 0.7 s for
 centerlines, 3.1 s for the bundle, and 5.9 s for quality metrics. That is 62.2 s in total,
 8.7 compute-hours, or 2.9 hours of wall time.
+
+### Run time by platform
+
+QA ran the same generate command (500 patients, `--workers 3`, NV-Generate-CTMR `f6362e4`,
+PyTorch 2.15.0 with CUDA 13.2) on i4h-digital-twin v0.10.0-rc2 in December 2026 (NVBug 7201623):
+
+| Host | Wall time | Per patient, three in parallel |
+| --- | --- | --- |
+| x86_64, RTX PRO 6000 Blackwell (this report) | 2.9 h | 62 s (median) |
+| x86_64 server, QA control | 3 h 18 min | 66 to 75 s |
+| DGX Station, GB300 (aarch64) | 16 h 26 min | 290 to 425 s |
+| DGX Spark, GB10 (aarch64) | stopped at 81 of 500 | 536 to 575 s |
+
+Every patient was generated correctly on every host; only the time differs. On GB300 the time
+goes to the CT autoencoder decode: each of its 8 sliding windows took 18 to 26 s, against
+about 0.6 s on x86, with the GPU about 3% busy. MONAI's MAISI autoencoder empties the CUDA
+cache after every split and norm layer of that decode (`save_mem`), and those releases are
+the suspected cause. `generate_cohort.py --no-save-mem` (`NVGenerateImporter(save_mem=False)`)
+skips them without changing the generated CT. On the x86 RTX PRO 6000 one decode window
+then took 0.38 s instead of 0.57 s, and peak reserved GPU memory per generation rose from
+9.7 to 11.1 GiB. The default stays upstream's on every host because the effect on a DGX
+Station or DGX Spark has not been measured yet: until it is, plan for up to 16.5 hours for
+500 patients on GB300.
 
 ## Cohort
 
