@@ -542,7 +542,11 @@ def export_patient_twin(
                         f"Navigation centerline for {', '.join(vessel_names)} is disconnected "
                         f"({count} components); the legacy catheter solver requires one connected graph. "
                         "Review the segmentation and repair the vessel gaps or select one connected "
-                        "vessel network, then rebuild into a new output directory. "
+                        "vessel network, then rebuild into a new output directory. If the consumer handles "
+                        "a disconnected graph itself (i4h-workflows builds the vessel wall from the catheter "
+                        "route's piece), rebuild without this check instead: --allow-disconnected-centerline "
+                        "on the command line, allow_disconnected_centerline=True for run_pipeline, or "
+                        "require_connected_centerline=False for export_patient_twin and PatientWorkflow.run. "
                         "No patient-twin bundle was published.")
             if quality is not None:
                 quality.update(centerline_report)

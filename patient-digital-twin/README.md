@@ -173,6 +173,17 @@ do not establish legacy-solver compatibility: check each generated bundle before
 using it for recording or training. Passing connectivity alone does not qualify
 the subject's anatomy, solver stability or task success.
 
+When the consumer handles a disconnected graph itself, pass
+`--allow-disconnected-centerline` (`allow_disconnected_centerline=True` on
+`run_pipeline`). The bundle is then published with every piece, the command prints a
+warning with the component count, and `quality.centerline_components` records it.
+The i4h-workflows runtime handles a disconnected graph for its legacy catheter solver:
+it builds the vessel wall from the piece the catheter route runs through and logs which
+nodes it left out. Its endoluminal guide must pass this flag to build a subject whose
+centerline comes out in pieces, such as NV-Segment's `s0058` aorta (two pieces 66 mm
+apart in one NV-Segment run). A refinement run keeps the choice in its checkpoint, so
+`patient-digital-twin resume` publishes the same way and prints the same warning.
+
 Python callers exporting general anatomy with intentionally separate vessel
 networks retain that capability. Use
 `body.export_patient_twin(..., require_connected_centerline=True)` or the same

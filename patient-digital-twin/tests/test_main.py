@@ -33,6 +33,7 @@ def test_named_selection_uses_native_ids_and_limits_meshes():
         ({"input": "ct.nii.gz", "demographics": {"bmi": 30}}, "nvgenerate only"),
         ({"input": "ct.nii.gz", "seed": 3}, "nvgenerate only"),
         ({"source": "nvgenerate", "demographics": {"height": 180}}, "height"),
+        ({"input": "ct.nii.gz", "allow_disconnected_centerline": True}, "bundle output only"),
     ],
 )
 def test_invalid_arguments_fail_before_model(options, message, tmp_path):
@@ -190,15 +191,8 @@ def test_bundle_centerline_uses_ct_grid_and_stores_structure_graph(monkeypatch, 
     np.testing.assert_array_equal(prim.GetAttribute("centerline:edges").Get(), graph.edges)
 
 
-@pytest.mark.parametrize("refined", [False, True])
-@pytest.mark.parametrize("disconnected", [False, True])
-def test_bundle_pipeline_requires_connected_navigation(monkeypatch, tmp_path, capsys, refined, disconnected):
-    """NVBug 7198901: segmentation success must not publish an unusable navigation bundle."""
-    pytest.importorskip("vtk")
-    pytest.importorskip("pxr")
-    import yaml
-    from patient_digital_twin.workflow import PatientWorkflow
-
+def _two_piece_aorta(monkeypatch, tmp_path, disconnected=True):
+    """A CT whose aorta mask is one tube, or two tubes beyond the 5 mm gap repair."""
     mask = np.zeros((45, 25, 45), np.uint8)
     mask[8:13, 9:14, 4:40] = 1
     if disconnected:
@@ -208,13 +202,29 @@ def test_bundle_pipeline_requires_connected_navigation(monkeypatch, tmp_path, ca
     nib.save(nib.Nifti1Image(np.where(mask, 300, 40).astype(np.float32), affine), ct)
     anatomy = segmentation_anatomy(nib.Nifti1Image(mask, affine), {1: "aorta"}, names=["aorta"])
     monkeypatch.setattr(main.NVSegmentImporter, "to_anatomy_collection", lambda self, **kw: anatomy)
+    return ct
+
+
+@pytest.mark.parametrize("refined", [False, True])
+@pytest.mark.parametrize("disconnected", [False, True])
+def test_bundle_pipeline_requires_connected_navigation(monkeypatch, tmp_path, capsys, refined, disconnected):
+    """NVBug 7198901: segmentation success must not publish an unusable navigation bundle."""
+    pytest.importorskip("vtk")
+    pytest.importorskip("pxr")
+    import yaml
+    from patient_digital_twin.workflow import PatientWorkflow
+
+    ct = _two_piece_aorta(monkeypatch, tmp_path, disconnected)
     output = tmp_path / "bundle"
     workflow = PatientWorkflow(cleanup=None, default_textures=False) if refined else None
     options = dict(source="nvsegment", input=ct, classes=["aorta"], format="bundle",
                    output=output, workflow=workflow)
     if disconnected:
-        with pytest.raises(ValueError, match=r"aorta is disconnected \(2 components\).*legacy catheter solver"):
+        with pytest.raises(ValueError, match=r"aorta is disconnected \(2 components\).*legacy catheter solver") as error:
             main.run_pipeline(**options)
+        # Python callers are told the keyword, not only the CLI flag.
+        assert "allow_disconnected_centerline=True for run_pipeline" in str(error.value)
+        assert "require_connected_centerline=False" in str(error.value)
         assert not output.exists()
         assert not list(tmp_path.glob(".patient-twin-*"))
         if not refined:
@@ -224,11 +234,53 @@ def test_bundle_pipeline_requires_connected_navigation(monkeypatch, tmp_path, ca
             assert failure.value.code == 2
             error = capsys.readouterr().err
             assert "2 components" in error and "No patient-twin bundle was published" in error
+            assert "--allow-disconnected-centerline" in error
             assert "Traceback" not in error
             assert not output.exists()
     else:
         manifest = main.run_pipeline(**options)
         assert yaml.safe_load(manifest.read_text())["quality"]["centerline_components"] == 1
+
+
+@pytest.mark.parametrize("refined", [False, True])
+def test_bundle_pipeline_can_publish_a_disconnected_navigation_graph(monkeypatch, tmp_path, capsys, refined):
+    """NVBug 7198901: --allow-disconnected-centerline publishes the bundle, warns and records the count.
+
+    i4h-workflows builds the legacy solver's vessel wall from the piece the catheter route runs
+    through, so a guide subject such as s0058 (two centerline pieces) must still build.
+    """
+    pytest.importorskip("vtk")
+    pytest.importorskip("pxr")
+    import json
+
+    import yaml
+
+    ct = _two_piece_aorta(monkeypatch, tmp_path)
+    output = tmp_path / "bundle"
+    argv = ["--source", "nvsegment", "--input", str(ct), "--classes", "aorta", "--format", "bundle",
+            "--output", str(output), "--allow-disconnected-centerline"]
+    if refined:
+        argv += ["--cleanup", "--workspace", str(tmp_path / "work")]
+    assert main.main(argv) == 0
+    captured = capsys.readouterr()
+    manifest = output / "patient_twin.yaml"
+    assert captured.out.strip().splitlines()[-1] == str(manifest)
+    assert yaml.safe_load(manifest.read_text())["quality"]["centerline_components"] == 2
+    assert "warning: navigation centerline for aorta has 2 components" in captured.err
+    assert (output / "centerline_edges.npy").exists()
+    if refined:
+        # Resuming the run must not turn the check back on: the opt-out lives in the checkpoint.
+        [state] = (tmp_path / "work").glob("run-*/pipeline.json")
+        checkpoint = json.loads(state.read_text())
+        assert checkpoint["export"]["require_connected_centerline"] is False
+        # Re-run publication from the checkpoint into a new output: it publishes and warns again.
+        state.write_text(json.dumps(dict(checkpoint, stage="export")))
+        resumed = tmp_path / "resumed"
+        assert main.main(["resume", "--workspace", str(state.parent), "--output", str(resumed)]) == 0
+        captured = capsys.readouterr()
+        assert captured.out.strip().splitlines()[-1] == str(resumed / "patient_twin.yaml")
+        assert yaml.safe_load((resumed / "patient_twin.yaml").read_text())["quality"]["centerline_components"] == 2
+        assert "warning: navigation centerline for aorta has 2 components" in captured.err
 
 
 def test_cli_reports_an_unreadable_input_image_in_one_line(tmp_path, capsys):
