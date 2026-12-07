@@ -1,17 +1,20 @@
 # Patient Digital Twin
 
-Turn a 3D segmentation into named anatomy meshes. Optionally extract vessel or
-airway centerlines, attach matching CT, and export USD or an i4h-workflows bundle.
+Turn a 3D segmentation (or CT/MR scan) into named anatomy meshes with optional
+surface cleanup, Blender agent refinement, PBR texturing, vessel or airway
+centerlines, attached CT, and OpenUSD or i4h-workflows bundle export.
+
+![Raw segmentation to cleaned, textured, and agent-refined abdominal anatomy](docs/images/abdomen_3stage.jpg)
 
 ```mermaid
 flowchart LR
-    S["Segmentation + label names"] --> I["SegmentationImporter"]
-    I --> M["Extract meshes"] --> B["HumanBody"]
-    B --> A["NumPy vertices + faces"]
+    S["Segmentation or CT/MR"] --> I["Import / Segment"] --> B["HumanBody"]
+    B --> R["Optional: clean, agent edit & texture"]
     B --> C["Optional: extract centerlines"]
     T["Optional: matching CT"] --> V["attach_scan"]
     B --> V
     B --> E["Export"]
+    R --> E
     C --> E
     V --> E
     E --> U["USD file"]
@@ -267,6 +270,59 @@ from patient_digital_twin.vessels import vessel_stiffness
 
 assert vessel_stiffness("femoral_artery_left").young_modulus_kpa == 800.0
 ```
+
+## 5. Refine, edit, and texture
+
+`PatientWorkflow` adds optional surface cleanup, reference-guided Blender agent
+editing (Claude or Codex), and TRELLIS.2 PBR texturing around export.
+
+### Surface cleanup
+
+Windowed-sinc smoothing and small-hole filling run on CPU with the `pipeline`
+extra (continuing with `body` from steps 1–3):
+
+```python
+from patient_digital_twin import CleanupOptions, PatientWorkflow
+
+cleaned = PatientWorkflow(cleanup=CleanupOptions(hole_radius_mm=2.0)).run(
+    body, "cleaned_bundle", format="bundle", vessel_names=["aorta"]
+)
+```
+
+### Agentic repair, refinement, and texturing
+
+Pass an anatomical reference (`--anatomy-reference ORGAN=REF`, a built-in HRA /
+VOXEL-MAN ID or local `.glb`) with `--agent-task` (`repair`, `complete`,
+`refine`, or `texture`), and `--default-textures` for TRELLIS.2 PBR materials:
+
+```bash
+# Clean, repair vessels with a reference, and apply PBR textures
+python -m patient_digital_twin \
+  --source nvsegment --input ct.nii.gz \
+  --bundle-root /path/to/NV-Segment-CTMR/NV-Segment-CTMR \
+  --classes aorta subclavian_artery_left iliac_artery_left iliac_artery_right \
+  --cleanup --agent-task repair \
+  --anatomy-reference aorta=hra-blood-vasculature-male-v1.3 \
+  --agent-target aorta subclavian_artery_left iliac_artery_left iliac_artery_right \
+  --blender-mode virtual --allow-blender-code \
+  --default-textures --format bundle --output ./output/vessels_refined
+
+# Edit an existing USD or bundle directly
+patient-digital-twin-agent --backend codex --allow-blender-code \
+  --input ./output/s0011/patient_twin.yaml --output ./output/edited \
+  --agent-task repair --anatomy-reference colon=voxel-man-colon-male-15882019
+```
+
+![Systemic and portal vasculature before repair, after correction, and with PBR textures](docs/images/vessels_3stage.png)
+
+![Close-up of raw vascular segmentation versus reconstructed and textured vasculature](docs/images/vessel_repair_showcase.jpg)
+
+![Close-up of clean and textured organs versus agentic refinement across liver, colon, and small bowel](docs/images/organ_refinement_showcase.jpg)
+
+Requires the `editing` / `texture` extras ([backend setup](docs/environment.md)).
+Agent editing runs Python inside Blender (opt in with `--allow-blender-code` or
+`I4H_ALLOW_BLENDER_CODE=1`); see [refinement and agent editing](docs/refinement.md)
+for tasks, built-in references, custom tiles, recovery (`resume`), and security.
 
 ## DICOM and reproducible volume artifacts
 
