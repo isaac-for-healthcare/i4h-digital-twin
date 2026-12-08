@@ -392,10 +392,14 @@ def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_p
     assert np.all(nib.load(ct).get_fdata() == 100)
 
 
+@pytest.mark.parametrize("renamed", [False, True])
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("save_mem", [True, False])
-def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, capsys, save_mem, fail):
-    """NVBug 7201623: one run shows where NV-Generate's time and GPU memory work go, without changing it."""
+def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, capsys, save_mem, fail, renamed):
+    """NVBug 7201623: one run shows where NV-Generate's time and GPU memory work go, without changing it.
+
+    ``renamed``: a MONAI without ``_empty_cuda_cache`` still releases, and the record says so.
+    """
     import time
 
     root = tmp_path / "upstream"
@@ -429,7 +433,8 @@ def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, c
             stats["num_device_free"] += 1
 
     maisi = ModuleType("monai.apps.generation.maisi.networks.autoencoderkl_maisi")
-    maisi._empty_cuda_cache = empty_cuda_cache
+    if not renamed:
+        maisi._empty_cuda_cache = empty_cuda_cache
     parent = None
     for name in ("monai", "monai.apps", "monai.apps.generation", "monai.apps.generation.maisi",
                  "monai.apps.generation.maisi.networks"):
@@ -449,9 +454,10 @@ def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, c
             wait(z)
             stats["num_device_alloc"] += 2
             stats["reserved_bytes.all.peak"] = max(stats["reserved_bytes.all.peak"], 2**30 * z)
-            maisi._empty_cuda_cache(True)
-            maisi._empty_cuda_cache(False)  # A layer built with save_mem=False never releases.
-            maisi._empty_cuda_cache(True)
+            release = getattr(maisi, "_empty_cuda_cache", empty_cuda_cache)  # Renamed: released all the same.
+            release(True)
+            release(False)  # A layer built with save_mem=False never releases.
+            release(True)
             return z
 
     def dynamic_infer(inferer, model, latents):
@@ -463,6 +469,16 @@ def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, c
     for name in ("sample", "sample_mask", "utils_infer", "inference"):
         setattr(scripts, name, ModuleType(f"scripts.{name}"))
         monkeypatch.setitem(sys.modules, f"scripts.{name}", getattr(scripts, name))
+    inference = scripts.inference
+    del scripts.inference
+
+    def import_upstream(name):  # Importing upstream inference pulls in torch and MONAI: 1 s here.
+        if name != "inference":
+            raise AttributeError(name)
+        wait(1)
+        return inference
+
+    scripts.__getattr__ = import_upstream
     scripts.utils_infer.ReconModel = ReconModel
     scripts.utils_infer.dynamic_infer = scripts.sample_mask.dynamic_infer = dynamic_infer
     downloader = ModuleType("scripts.download_model_data")
@@ -501,7 +517,7 @@ def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, c
         nib.save(nib.Nifti1Image(np.ones((3, 4, 5), np.uint8), np.eye(4)), output / "sample_label.nii.gz")
         nib.save(nib.Nifti1Image(np.full((3, 4, 5), 100, np.float32), np.eye(4)), output / "sample_image.nii.gz")
 
-    scripts.inference.main, scripts.inference.torch = infer, torch
+    inference.main, inference.torch = infer, torch
     monkeypatch.setitem(sys.modules, "scripts", scripts)
     monkeypatch.chdir(root)
     mask, ct = tmp_path / "mask.nii.gz", tmp_path / "ct.nii.gz"
@@ -516,30 +532,40 @@ def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, c
     # Every hook is undone, and the decodes released the cache exactly as upstream would.
     assert {name: getattr(scripts.sample, name) for name in originals} == originals
     assert scripts.sample_mask.dynamic_infer is scripts.utils_infer.dynamic_infer is dynamic_infer
-    assert ReconModel.forward is forward and maisi._empty_cuda_cache is empty_cuda_cache
-    assert releases == ([True, False, True] * 16 if save_mem else [])  # 16 windows ran, even when the CT failed.
+    assert ReconModel.forward is forward
+    assert not hasattr(maisi, "_empty_cuda_cache") if renamed else maisi._empty_cuda_cache is empty_cuda_cache
+    releasing = save_mem or renamed  # Without the MONAI function, save_mem=False is ignored.
+    assert releases == ([True, False, True] * 16 if releasing else [])  # 16 windows ran, even when the CT failed.
+    released = 16 if releasing else 0
+    counted = "not counted" if renamed else released
+    captured = capsys.readouterr()
+    assert ("save_mem=False is ignored" in captured.err) is (renamed and not save_mem)
+    # One line as each step ends, so a run that fails or is killed later still shows how far it got.
+    assert f"[nvgenerate] mask_decode 8.0 s, 8 windows, cache releases {counted}\n" in captured.out
+    assert "[nvgenerate] mask_generation 12.0 s\n" in captured.out
+    assert f"[nvgenerate] ct_decode 4.0 s, 8 windows, cache releases {counted}\n" in captured.out
+    assert f"[nvgenerate] image_generation {8.0 if fail else 8.5} s\n" in captured.out
     stats_file = tmp_path / "nvgenerate_stats.json"
     if fail:
-        assert not stats_file.exists() and "[nvgenerate]" not in capsys.readouterr().out
+        assert not stats_file.exists() and "stage times" not in captured.out
         return
     report = json.loads(stats_file.read_text())
-    assert report["timings_s"] == {"setup": 2.0, "mask_diffusion": 3.0, "mask_decode": 8.0, "mask_postprocess": 1.0,
-                                   "latent_generation": 4.0, "ct_decode": 4.0, "ct_postprocess": 0.5, "other": 1.5,
-                                   "total": 24.0}
-    released = 16 if save_mem else 0
+    assert report["timings_s"] == {"import": 1.0, "prepare": 0.0, "setup": 2.0, "mask_diffusion": 3.0,
+                                   "mask_decode": 8.0, "mask_postprocess": 1.0, "latent_generation": 4.0,
+                                   "ct_decode": 4.0, "ct_postprocess": 0.5, "other": 1.5, "total": 25.0}
+    releases_entry = None if renamed else released
     assert report["decodes"] == {
-        "mask_decode": {"windows": 8, "cache_releases": released, "num_device_alloc": 16, "num_device_free": released,
-                        "num_alloc_retries": 0, "peak_reserved_gib": 1.0},
-        "ct_decode": {"windows": 8, "cache_releases": released, "num_device_alloc": 16, "num_device_free": released,
-                      "num_alloc_retries": 0, "peak_reserved_gib": 0.5},
+        "mask_decode": {"windows": 8, "cache_releases": releases_entry, "num_device_alloc": 16,
+                        "num_device_free": released, "num_alloc_retries": 0, "peak_reserved_gib": 1.0},
+        "ct_decode": {"windows": 8, "cache_releases": releases_entry, "num_device_alloc": 16,
+                      "num_device_free": released, "num_alloc_retries": 0, "peak_reserved_gib": 0.5},
     }
-    assert report["save_mem"] is save_mem and report["torch_threads"] == 24 and report["peak_reserved_gib"] == 1.0
+    assert report["save_mem"] is releasing and report["torch_threads"] == 24 and report["peak_reserved_gib"] == 1.0
     assert report["pytorch_cuda_alloc_conf"] == "max_split_size_mb:128,expandable_segments:True"
     assert cuda_calls == ["sync", "reset", "sync"] * 2  # Each decode is timed between synchronizations.
-    out = capsys.readouterr().out
-    assert "[nvgenerate] stage times (s): setup 2.0, mask_diffusion 3.0, mask_decode 8.0" in out
-    assert f"[nvgenerate] mask_decode: 8 windows, {released} cache releases" in out
-    assert f"save_mem={save_mem} PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128,expandable_segments:True" in out
+    assert "[nvgenerate] stage times (s): import 1.0, prepare 0.0, setup 2.0, mask_diffusion 3.0" in captured.out
+    assert f"[nvgenerate] mask_decode: 8 windows, cache releases {counted}, device alloc/free 16/{released}" in captured.out
+    assert f"save_mem={releasing} PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128,expandable_segments:True" in captured.out
 
 
 def test_generation_keeps_the_workers_stage_stats(monkeypatch, tmp_path):

@@ -86,11 +86,13 @@ Every patient was generated correctly on every host; only the time differs. NV-G
 decodes twice per patient, each in 8 sliding windows of MONAI's MAISI autoencoder: first
 the 125-channel body mask (`num_splits` 8), then the CT (`num_splits` 4). In this report's
 x86 run, at three patients in parallel, a mask window took 1.2 to 1.7 s and a CT window 0.5
-to 0.9 s. On GB300 QA timed the CT windows at 18 to 26 s each, with the GPU about 3% busy.
-That accounts for roughly 145 to 210 s of the 270 to 350 s extra per patient. The mask
-decode was not timed there, and it takes the same path. MAISI empties the CUDA cache
-after every split and norm layer of both decodes (`save_mem`), and those releases are the
-suspected cause. Upstream inference also sets `PYTORCH_CUDA_ALLOC_CONF` to
+to 1.0 s. On GB300 QA watched an 8-window decode take 18 to 26 s per window, with the GPU
+about 3% busy. QA attributed it to the CT decode, but cited the mask autoencoder's
+`num_splits` 8, so which decode it was is not confirmed, and the other one was not timed
+there. QA's typical GB300 patient took 340 to 420 s against 66 to 75 s on x86, about 270 to
+350 s extra. Both decodes take the same MAISI path: it empties the CUDA cache after every
+split and norm layer (`save_mem`), and those releases are the suspected cause. Upstream
+inference also sets `PYTORCH_CUDA_ALLOC_CONF` to
 `max_split_size_mb:128,expandable_segments:True`, under which a release can unmap GPU
 memory that the next layer then maps again.
 
@@ -99,11 +101,12 @@ in both decodes without changing the generated CT. Its x86 figures, 0.38 s inste
 0.57 s for one CT decode window and 11.1 instead of 9.7 GiB peak reserved GPU memory, come
 from a microbenchmark with random weights and PyTorch's default allocator, not upstream's
 expandable segments, so a real generation may differ. Runs with the current
-`generate_cohort.py` (not this report's) write the time of each NV-Generate stage (mask
-diffusion, mask decode, latent generation, CT decode, and the steps around them) to every
-patient's `pipeline.log` and `record.json` (`nvgenerate`), and for each decode its windows,
-cache releases, allocator counters and peak reserved memory.
-The default stays upstream's on every host because the effect on a DGX Station or DGX
+`generate_cohort.py` (not this report's) write the time of each NV-Generate stage (importing
+torch and MONAI, mask diffusion, mask decode, latent generation, CT decode, and the steps
+around them) to every patient's `pipeline.log` and `record.json` (`nvgenerate`), and for
+each decode its windows, cache releases, allocator counters and peak reserved memory.
+`generate_and_mesh` minus `nvgenerate.timings_s.total` is then the generation process's
+start, loading the NIfTIs and meshing. The default stays upstream's on every host because the effect on a DGX Station or DGX
 Spark has not been measured yet: until it is, plan for up to 16.5 hours for 500 patients
 on GB300.
 

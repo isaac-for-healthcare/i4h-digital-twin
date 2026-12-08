@@ -428,23 +428,30 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     MAISI autoencoders (mask and CT decode) from emptying the CUDA cache after every split
     and norm layer (``NVGenerateImporter.save_mem``); the computation is unchanged.
 
-    After a successful run it prints per-stage times (setup, mask diffusion, mask decode, mask
-    post-processing, latent generation, CT decode, CT post-processing) and, for each decode,
-    its window count, MAISI cache releases, ``torch.cuda.memory_stats`` allocation counters
-    and peak reserved memory, then writes them to ``nvgenerate_stats.json`` next to
+    It prints a ``[nvgenerate]`` line as each generation step and decode ends, so a failed or
+    killed run still shows how far it got. After a successful run it prints per-stage times
+    (importing upstream, preparing data and configs, model setup, mask diffusion, mask decode,
+    mask post-processing, latent generation, CT decode, CT post-processing) and, for each
+    decode, its window count, MAISI cache releases, ``torch.cuda.memory_stats`` allocation
+    counters and peak reserved memory, then writes them to ``nvgenerate_stats.json`` next to
     ``mask_output`` (NVBug 7201623). These hooks only measure; the generation is unchanged.
+    Only the interpreter start of a ``-c`` worker falls outside the times.
     """
+    import time
+
+    entered = time.perf_counter()  # Before the upstream imports, which pull in torch and MONAI.
     import importlib
     import json
     import os
     import shutil
     import sys
     import tempfile
-    import time
     from pathlib import Path
 
     from scripts import inference, sample
     from scripts.download_model_data import download_model_data
+
+    imported = time.perf_counter()
 
     settings = json.loads(options)
     demographics = settings.get("demographics")
@@ -476,8 +483,11 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
             raise
         autoencoderkl_maisi = None
     # MAISI blocks release the cache through this module function, so replacing it covers them all (see the
-    # hooks below). It is private to MONAI: if a release renames it, decode as upstream does rather than fail.
-    if not release_cache and getattr(autoencoderkl_maisi, "_empty_cuda_cache", None) is None:
+    # hooks below). It is private to MONAI: if a release renames it, decode as upstream does rather than fail,
+    # and record the releases as not counted.
+    counting_releases = getattr(autoencoderkl_maisi, "_empty_cuda_cache", None) is not None
+    if not release_cache and not counting_releases:
+        release_cache = True
         print("warning: this MONAI has no autoencoderkl_maisi._empty_cuda_cache; save_mem=False is ignored "
               "and the decodes empty the CUDA cache as upstream does", file=sys.stderr)
     # Upstream keeps only the conditioning organ in its saved mask; keep every label.
@@ -543,8 +553,17 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
                             entry[key] += after.get(key, 0) - before.get(key, 0)
                         entry["peak_reserved_gib"] = round(max(entry.get("peak_reserved_gib", 0),
                                                                after.get("reserved_bytes.all.peak", 0) / 2**30), 2)
+                        if not counting_releases:
+                            entry["cache_releases"] = None  # Not hooked, so not counted.
+                    # Printed as each step ends, so a run that fails or is killed later still shows it.
+                    print(f"[nvgenerate] {stage} {spans[-1][2] - start:.1f} s"
+                          + (f", {describe(decodes[stage])}" if decode else ""), flush=True)
             return timed_call
         return wrap
+
+    def describe(entry):
+        releases = "not counted" if entry["cache_releases"] is None else entry["cache_releases"]
+        return f"{entry['windows']} windows, cache releases {releases}"
 
     def count_windows(forward):
         def counted_forward(*args, **kwargs):
@@ -591,7 +610,8 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     # Each generation step splits at its decode: diffusion before, post-processing after.
     phases = {"mask_generation": ("mask_diffusion", "mask_decode", "mask_postprocess"),
               "image_generation": ("latent_generation", "ct_decode", "ct_postprocess")}
-    timings = {"setup": (min(span[1] for span in spans) if spans else finished) - started}
+    timings = {"import": imported - entered, "prepare": started - imported,  # Data check, configs and hooks.
+               "setup": (min(span[1] for span in spans) if spans else finished) - started}
     for stage, start, end in spans:
         if stage in phases:
             first, decode, last = phases[stage]
@@ -600,10 +620,10 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
             timings[last] = timings.get(last, 0) + end - (inner[-1][2] if inner else end)
         else:
             timings[stage] = timings.get(stage, 0) + end - start
-    timings = {key: timings[key] for key in ("setup", *phases["mask_generation"], *phases["image_generation"])
-               if key in timings}
-    timings["other"] = finished - started - sum(timings.values())  # Quality check and writing the NIfTIs.
-    timings["total"] = finished - started
+    timings = {key: timings[key] for key in ("import", "prepare", "setup", *phases["mask_generation"],
+                                             *phases["image_generation"]) if key in timings}
+    timings["other"] = finished - entered - sum(timings.values())  # Quality check and writing the NIfTIs.
+    timings["total"] = finished - entered
     stats = {"timings_s": {key: round(value, 2) for key, value in timings.items()}, "decodes": decodes,
              "save_mem": release_cache, "pytorch_cuda_alloc_conf": os.environ.get("PYTORCH_CUDA_ALLOC_CONF"),
              "peak_reserved_gib": round(max([peak[0] / 2**30] + [d["peak_reserved_gib"] for d in decodes.values()]), 2)}
@@ -613,9 +633,9 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
         stats["torch_threads"] = None
     print("[nvgenerate] stage times (s): " + ", ".join(f"{k} {v}" for k, v in stats["timings_s"].items()), flush=True)
     for stage, entry in decodes.items():
-        print(f"[nvgenerate] {stage}: {entry['windows']} windows, {entry['cache_releases']} cache releases, "
-              f"device alloc/free {entry['num_device_alloc']}/{entry['num_device_free']}, alloc retries "
-              f"{entry['num_alloc_retries']}, peak reserved {entry['peak_reserved_gib']} GiB", flush=True)
+        print(f"[nvgenerate] {stage}: {describe(entry)}, device alloc/free {entry['num_device_alloc']}/"
+              f"{entry['num_device_free']}, alloc retries {entry['num_alloc_retries']}, peak reserved "
+              f"{entry['peak_reserved_gib']} GiB", flush=True)
     print(f"[nvgenerate] save_mem={release_cache} PYTORCH_CUDA_ALLOC_CONF={stats['pytorch_cuda_alloc_conf']} "
           f"torch threads {stats['torch_threads']}", flush=True)
     # NVGenerateImporter reads this file back (generation_stats).
@@ -720,9 +740,9 @@ class NVGenerateImporter:
                 9.7 GiB peak reserved and 0.38 instead of 0.57 s, but it used PyTorch's default
                 allocator, not the ``expandable_segments:True`` that upstream inference sets in
                 ``PYTORCH_CUDA_ALLOC_CONF``, so a real generation may differ. An experiment for
-                aarch64 hosts such as DGX Station GB300, where both decodes are far slower than on
-                x86 and these releases are the suspected cause (NVBug 7201623); its effect there
-                has not been measured.
+                aarch64 hosts such as DGX Station GB300, where a decode was measured far slower
+                than on x86 and these releases are the suspected cause (NVBug 7201623); its effect
+                there has not been measured.
         """
         self.root = Path(source_root or os.environ.get("NV_GENERATE_ROOT", ".")).resolve()
         self.python_executable = python_executable
