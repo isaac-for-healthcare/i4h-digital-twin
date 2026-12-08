@@ -80,14 +80,15 @@ This tutorial covers the essential methods for acquiring or creating 3D models o
 
            These are upstream Isaac Sim / CAD Converter failures; no i4h code runs in this step.
 
-           **x86_64 workaround (pending GPU verification):** convert in an Isaac Sim process that never loads `dgn_core`: start the base app instead of the full app and enable only the HOOPS converter. DGN (\*.DGN) files still need the full app.
+           **x86_64 workaround (pending GPU verification):** convert in an Isaac Sim process that never loads `dgn_core`: start the base app instead of the full app and enable only the HOOPS converter. For DGN (\*.DGN) files, enable `omni.kit.converter.dgn` instead of the HOOPS converter (in the script, replace `hoops_core` with `dgn_core` in both places), or use the full app, where DGN conversion is unaffected.
 
-           * Scripted: save this as `convert_cad.py` and run `<isaac-sim>/python.sh convert_cad.py part.step part.usd` (in a pip-installed Isaac Sim, `python convert_cad.py part.step part.usd`). It prints the output path and the converter status, and exits non-zero if the conversion fails.
+           * Scripted: save this as `convert_cad.py` and run `<isaac-sim>/python.sh convert_cad.py part.step part.usd` (in a pip-installed Isaac Sim, `python convert_cad.py part.step part.usd`). It prints the output path and the converter status, and exits non-zero if the conversion fails or takes longer than 10 minutes.
 
              <!-- markdownlint-disable-next-line MD046 -->
              ```python
              import asyncio
              import sys
+             import time
 
              from isaacsim import SimulationApp
 
@@ -100,16 +101,21 @@ This tutorial covers the essential methods for acquiring or creating 3D models o
              from omni.kit.converter.hoops_core import get_instance
 
              task = asyncio.ensure_future(get_instance().create_converter_task(sys.argv[1], sys.argv[2], {}))
-             while not task.done():
+             deadline = time.monotonic() + 600
+             while not task.done() and time.monotonic() < deadline:
                  app.update()
-             output, status = task.result()
-             print(output, status)
-             code = 0 if output and status.error_code == 0 else 1
+             if task.done():
+                 output, status = task.result()
+                 print(output, status)
+                 code = 0 if output and status.error_code == 0 else 1
+             else:
+                 print("conversion did not finish within 10 minutes", file=sys.stderr)
+                 code = 1
              app.close(exit_code=code)
              sys.exit(code)
              ```
 
-           * GUI: start the base app with the HOOPS converter, `<isaac-sim>/kit/kit <isaac-sim>/apps/isaacsim.exp.base.kit --enable omni.kit.converter.hoops` (in a pip-installed Isaac Sim, `isaacsim isaacsim.exp.base --enable omni.kit.converter.hoops`), then follow steps 3-6.
+           * GUI: start the base app with the HOOPS converter, in a pip-installed Isaac Sim with `isaacsim isaacsim.exp.base --enable omni.kit.converter.hoops`, then follow steps 3-6. For a standalone (zip) install, `<isaac-sim>/kit/kit <isaac-sim>/apps/isaacsim.exp.base.kit --enable omni.kit.converter.hoops` should be the equivalent, but it has not been tried.
 
            Remove this note once Isaac Sim ships converter extensions that can be loaded together.
 
