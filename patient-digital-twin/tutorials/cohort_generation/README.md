@@ -245,8 +245,9 @@ which empties the CUDA cache after every split and norm layer. Those cache relea
 suspected cause, but this has not been confirmed. `--no-save-mem` skips them in both
 decodes, as an experiment: it does not change the generated CT, but each generation
 process keeps its cached GPU memory. A one-window x86 microbenchmark measured about
-1.4 GiB more at peak, but with PyTorch's default allocator rather than the expandable
-segments upstream inference sets, so a real run may need more. On DGX Spark, where the
+1.4 GiB more at peak, but with random weights and PyTorch's default allocator rather than
+the expandable segments upstream inference sets, so a real run may need more. Its effect on
+decode time has not been measured. On DGX Spark, where the
 GPU shares the 128 GB system memory, try it with fewer workers first. Each patient's
 `pipeline.log` (`[nvgenerate]` lines, one as each stage ends) and `record.json`
 (`nvgenerate`) give the time of every NV-Generate stage, from importing torch and MONAI

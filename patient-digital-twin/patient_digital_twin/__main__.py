@@ -124,7 +124,7 @@ def run_pipeline(
         demographics / seed: nvgenerate only. Patient characteristics such as
             ``{"age": 55, "sex": "F", "bmi": 31}`` (see ``NVGenerateImporter``) and a fixed seed.
         save_mem: nvgenerate only. ``False`` stops the mask and CT decodes from emptying the CUDA
-            cache after every layer (``NVGenerateImporter`` ``save_mem``; an experiment for DGX Station GB300).
+            cache after every layer (``NVGenerateImporter`` ``save_mem``; an experiment for DGX Station and DGX Spark).
         workflow: Optional ``PatientWorkflow`` that refines the body and writes the output instead.
         allow_disconnected_centerline: Publish a bundle whose navigation centerline has more than
             one component, with a warning, instead of refusing it. For consumers that handle
@@ -244,7 +244,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
                         help="nvgenerate: empty the CUDA cache after every layer of the mask and CT decodes, as "
                              "upstream does (default). --no-save-mem is an experiment for slow decodes on DGX "
-                             "Station GB300")
+                             "Station and DGX Spark")
     result.add_argument("--allow-disconnected-centerline", action="store_true",
                         help="bundle: publish a navigation centerline with several components, with a warning, "
                              "instead of failing (for consumers that handle disconnected graphs)")

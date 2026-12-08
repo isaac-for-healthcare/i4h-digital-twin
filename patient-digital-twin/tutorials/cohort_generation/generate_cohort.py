@@ -106,6 +106,7 @@ def process_patient(job: Mapping[str, Any]) -> dict[str, Any]:
     record: dict[str, Any] = {"id": patient["id"], "patient": patient, "demographics": job["demographics"],
                               "status": "failed", "timings_s": {}}
     timings, started = record["timings_s"], time.perf_counter()
+    generator = None
     with _output_to(folder / "pipeline.log"):
         try:
             generator = NVGenerateImporter(
@@ -146,6 +147,11 @@ def process_patient(job: Mapping[str, Any]) -> dict[str, Any]:
             timings["qc"] = round(time.perf_counter() - step, 1)
             record["status"] = "ok"
         except Exception as exc:  # noqa: BLE001 - one failed patient must not stop the cohort.
+            # NVBug 7201623: keep the stage times of a generation that finished before meshing or a later step failed.
+            stats = getattr(generator, "generation_stats", None)  # This handler must not raise.
+            if stats is not None:
+                record.setdefault("save_mem", getattr(generator, "save_mem", None))
+                record.setdefault("nvgenerate", stats)
             record["error"] = f"{type(exc).__name__}: {exc}"
             record["traceback"] = traceback.format_exc()
             _log(folder, record["traceback"])
@@ -207,7 +213,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--centerline-spacing-mm", type=float, default=1.5)
     result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
                         help="Empty the CUDA cache after every layer of the mask and CT decodes, as upstream does "
-                             "(default). --no-save-mem is an experiment for slow decodes on DGX Station GB300")
+                             "(default). --no-save-mem is an experiment for slow decodes on DGX Station and DGX Spark")
     result.add_argument("--sample-only", action="store_true", help="Write cohort.json/csv without generating")
     return result
 

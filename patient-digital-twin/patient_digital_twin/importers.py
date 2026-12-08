@@ -435,7 +435,8 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     decode, its window count, MAISI cache releases, ``torch.cuda.memory_stats`` allocation
     counters and peak reserved memory, then writes them to ``nvgenerate_stats.json`` next to
     ``mask_output`` (NVBug 7201623). These hooks only measure; the generation is unchanged.
-    Only the interpreter start of a ``-c`` worker falls outside the times.
+    Outside the times: the interpreter start of a ``-c`` worker, and writing
+    ``nvgenerate_stats.json`` and copying the two NIfTIs out of ``generated/`` at the end.
     """
     import time
 
@@ -736,13 +737,13 @@ class NVGenerateImporter:
                 norm layer while decoding, in both the mask decode and the CT decode (upstream's
                 default, ``True``). ``False`` skips those releases: the output is unchanged, but
                 the process running inference keeps that memory reserved after decoding. A
-                microbenchmark of one CT decode window on an x86 RTX PRO 6000 gave 11.1 instead of
-                9.7 GiB peak reserved and 0.38 instead of 0.57 s, but it used PyTorch's default
-                allocator, not the ``expandable_segments:True`` that upstream inference sets in
-                ``PYTORCH_CUDA_ALLOC_CONF``, so a real generation may differ. An experiment for
-                aarch64 hosts such as DGX Station GB300, where a decode was measured far slower
-                than on x86 and these releases are the suspected cause (NVBug 7201623); its effect
-                there has not been measured.
+                microbenchmark of one CT decode window on an x86 RTX PRO 6000 (random weights) gave
+                11.1 instead of 9.7 GiB peak reserved, but it used PyTorch's default allocator, not
+                the ``expandable_segments:True`` that upstream inference sets in
+                ``PYTORCH_CUDA_ALLOC_CONF``, so a real generation may differ. Its effect on decode
+                time has not been measured. An experiment for aarch64 hosts (DGX Station GB300,
+                DGX Spark), where the cohort run was measured far slower than on x86 and these
+                releases are the suspected cause (NVBug 7201623).
         """
         self.root = Path(source_root or os.environ.get("NV_GENERATE_ROOT", ".")).resolve()
         self.python_executable = python_executable
@@ -796,7 +797,8 @@ class NVGenerateImporter:
                 subprocess.run([str(self.python_executable), "-c", code, str(seed), str(mask_path),
                                 str(ct_path), options], cwd=self.root, check=True)
             stats_path = Path(temp) / "nvgenerate_stats.json"  # Written by _generate next to the mask.
-            stats = json.loads(stats_path.read_text()) if stats_path.is_file() else None
+            # Kept as soon as it is read, so callers still have it if loading or meshing fails below.
+            self.generation_stats = json.loads(stats_path.read_text()) if stats_path.is_file() else None
             mask_image, ct_image = _load_nifti(mask_path), _load_nifti(ct_path)
             if mask_image.shape != ct_image.shape or not np.allclose(
                 nifti_affine_m(mask_image), nifti_affine_m(ct_image)
@@ -809,7 +811,7 @@ class NVGenerateImporter:
             }
             body = segmentation_anatomy(mask_image, labelmap, names=names)
             label_image = nib.Nifti1Image(np.asanyarray(mask_image.dataobj), mask_image.affine, mask_image.header)
-        self.ct_scan, self.label_image, self.generation_stats = scan, label_image, stats
+        self.ct_scan, self.label_image = scan, label_image
         return body
 
 

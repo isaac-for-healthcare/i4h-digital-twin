@@ -590,3 +590,31 @@ def test_generation_keeps_the_workers_stage_stats(monkeypatch, tmp_path):
     assert importer.generation_stats == {"timings_s": {"total": 52.0}}
     importer.to_anatomy_collection()
     assert importer.generation_stats is None
+
+
+@pytest.mark.parametrize("failure", ["grid", "meshing"])
+def test_generation_stats_survive_a_failure_after_generation(monkeypatch, tmp_path, failure):
+    """NVBug 7201623: stats are kept when the generated volumes fail the grid check or meshing."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "scripts/inference.py").write_text("")
+    (tmp_path / "configs/label_dict.json").write_text(json.dumps({"colon": 62}))
+    stats = {"timings_s": {"mask_decode": 13.0, "total": 52.0}}
+
+    def generate(seed, mask_output, ct_output, options):
+        nib.save(nib.Nifti1Image(np.ones((3, 3, 3), np.uint8) * 62, np.eye(4)), mask_output)
+        shape = (4, 3, 3) if failure == "grid" else (3, 3, 3)
+        nib.save(nib.Nifti1Image(np.full(shape, 100, np.float32), np.eye(4)), ct_output)
+        Path(mask_output).with_name("nvgenerate_stats.json").write_text(json.dumps(stats))
+
+    def failing_meshing(*args, **kwargs):
+        raise RuntimeError("meshing failed")
+
+    monkeypatch.setattr(module, "_generate", generate)
+    if failure == "meshing":
+        monkeypatch.setattr(module, "segmentation_anatomy", failing_meshing)
+    importer = NVGenerateImporter(source_root=tmp_path, seed=3)
+    with pytest.raises((ValueError, RuntimeError), match="physical grid" if failure == "grid" else "meshing failed"):
+        importer.to_anatomy_collection()
+    assert importer.generation_stats == stats
+    assert importer.ct_scan is None and importer.label_image is None
