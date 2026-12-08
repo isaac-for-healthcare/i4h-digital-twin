@@ -75,14 +75,15 @@ This tutorial covers the essential methods for acquiring or creating 3D models o
 
            **Known issue (NVBug 7145359):** the conversion runs in Isaac Sim's own CAD Converter, which currently fails on some hosts:
 
-           * x86_64: with Isaac Sim 6.0.1 the process exits during conversion with `undefined symbol: _ZN13OdConstStringC1EPKw` in the converter's `libTD_DbCore.so`; with Isaac Sim 6.2.0 the converter crashes and writes no USD. The full app (`isaacsim.exp.full.kit`) loads two CAD converter extensions, `omni.kit.converter.dgn_core` (DGN files) and `omni.kit.converter.hoops_core` (STEP, SolidWorks and the other formats above). Each ships its own build of the ODA libraries under the same file names (`libTD_Root.so`, `libTD_DbCore.so`, ...). `dgn_core` starts first, so `hoops_core` is linked against `dgn_core`'s copies, which lack symbols it needs. That is the 6.0.1 error; that it also causes the 6.2.0 crash is not yet confirmed.
+           * x86_64: with Isaac Sim 6.0.1 the process exits during conversion with `undefined symbol: _ZN13OdConstStringC1EPKw` in the converter's `libTD_DbCore.so`; with Isaac Sim 6.2.0 the converter crashes and writes no USD. The full app (`isaacsim.exp.full.kit`) loads two CAD converter extensions, `omni.kit.converter.dgn_core` (DGN files) and `omni.kit.converter.hoops_core` (STEP, SolidWorks and the other formats above). Each ships its own build of the ODA libraries under the same file names (`libTD_Root.so`, `libTD_DbCore.so`, ...).
+             `dgn_core` starts first, so `hoops_core` is linked against `dgn_core`'s copies, which lack symbols it needs. That is the 6.0.1 error, and it also causes the 6.2.0 crash: with the Isaac Sim 6.2.0 pip package on x86, the full app converts a STEP part once the CAD converter bundle (`omni.kit.converter.cad`) is left out, and crashes again when only `dgn_core` is added back.
            * DGX Station (GB300), and sometimes DGX Spark, with Isaac Sim 6.0.1: the full app aborts at start with `Cannot calculate frequency: TSC ran backwards`. Isaac Sim 6.2.0 starts and converts on DGX Station.
 
            These are upstream Isaac Sim / CAD Converter failures; no i4h code runs in this step.
 
-           **x86_64 workaround (pending GPU verification):** convert in an Isaac Sim process that never loads `dgn_core`: start the base app instead of the full app and enable only the HOOPS converter. For DGN (\*.DGN) files, enable `omni.kit.converter.dgn` instead of the HOOPS converter (in the script, replace `hoops_core` with `dgn_core` in both places), or use the full app, where DGN conversion is unaffected.
+           **x86_64 workaround:** convert in an Isaac Sim process that never loads `dgn_core`: start the base app instead of the full app and enable only the HOOPS converter. For DGN (\*.DGN) files, run the script with `dgn_core` in place of `hoops_core` (both places), or in the standalone GUI enable `omni.kit.converter.dgn` instead of the HOOPS converter. The full app should also convert DGN files, since there `dgn_core` loads first. Neither DGN route has been tried (no DGN sample at hand).
 
-           * Scripted: save this as `convert_cad.py` and run `<isaac-sim>/python.sh convert_cad.py part.step part.usd` (in a pip-installed Isaac Sim, `python convert_cad.py part.step part.usd`). It prints the output path and the converter status, and exits non-zero if the conversion fails or takes longer than 10 minutes.
+           * Scripted: save this as `convert_cad.py` and run `<isaac-sim>/python.sh convert_cad.py part.step part.usd` (in a pip-installed Isaac Sim, `python convert_cad.py part.step part.usd`). It prints the output path and the converter status, and exits non-zero if the conversion fails or takes longer than 10 minutes. Checked with the Isaac Sim 6.2.0 pip package on x86: it converts a STEP part with `error_code=0` where the full app crashes.
 
              <!-- markdownlint-disable-next-line MD046 -->
              ```python
@@ -115,7 +116,7 @@ This tutorial covers the essential methods for acquiring or creating 3D models o
              sys.exit(code)
              ```
 
-           * GUI: start the base app with the HOOPS converter, in a pip-installed Isaac Sim with `isaacsim isaacsim.exp.base --enable omni.kit.converter.hoops`, then follow steps 3-6. For a standalone (zip) install, `<isaac-sim>/kit/kit <isaac-sim>/apps/isaacsim.exp.base.kit --enable omni.kit.converter.hoops` should be the equivalent, but it has not been tried.
+           * GUI, standalone (zip) install only: start the base app with the HOOPS converter, `<isaac-sim>/kit/kit <isaac-sim>/apps/isaacsim.exp.base.kit --enable omni.kit.converter.hoops`, then follow steps 3-6. This has not been tried. Convert to USD runs the conversion in a separate `<isaac-sim>/kit/kit` process that loads only `hoops_core`. A pip-installed Isaac Sim has no `kit` executable, so there Convert to USD writes no USD for HOOPS formats, in the base app and in the full app alike: the converter raises `FileNotFoundError: .../isaacsim/kit/kit` (checked with the Isaac Sim 6.2.0 pip package on x86). Use the script instead.
 
            Remove this note once Isaac Sim ships converter extensions that can be loaded together.
 
