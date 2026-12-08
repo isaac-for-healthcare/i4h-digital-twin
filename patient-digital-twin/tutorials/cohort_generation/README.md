@@ -238,12 +238,16 @@ HF_HUB_OFFLINE=1 python tutorials/cohort_generation/generate_cohort.py \
 On x86 the 500 patients take about 3 hours (62 s per patient on an RTX PRO 6000; 66 to
 75 s on QA's x86 server). On a DGX Station (GB300) QA measured 16.4 hours, and DGX Spark
 was slower still ([run time by platform](REPORT.md#run-time-by-platform)). The extra time
-goes to the CT autoencoder decode, where MONAI empties the CUDA cache after every split and
-norm layer. Those cache releases are the suspected cause, but this has not been confirmed.
-`--no-save-mem` skips them, as an experiment: it does not change the generated CT, but each
-generation process keeps its cached GPU memory, about 1.4 GiB more at peak in an x86
-measurement. On DGX Spark, where the GPU shares the 128 GB system memory, try it with fewer
-workers first.
+goes to NV-Generate's autoencoder decodes, the body mask's and the CT's, where MONAI
+empties the CUDA cache after every split and norm layer. Those cache releases are the
+suspected cause, but this has not been confirmed. `--no-save-mem` skips them in both
+decodes, as an experiment: it does not change the generated CT, but each generation
+process keeps its cached GPU memory. A one-window x86 microbenchmark measured about
+1.4 GiB more at peak, but with PyTorch's default allocator rather than the expandable
+segments upstream inference sets, so a real run may need more. On DGX Spark, where the
+GPU shares the 128 GB system memory, try it with fewer workers first. Each patient's
+`pipeline.log` (`[nvgenerate]` lines) and `record.json` (`nvgenerate`) give the time of
+every NV-Generate stage and each decode's cache releases and peak memory.
 
 Rerun the same command to resume after an interruption: patients with a
 `record.json` are skipped. Every patient folder holds:
@@ -252,8 +256,8 @@ Rerun the same command to resume after an interruption: patients with a
 | --- | --- |
 | `ct.nii.gz`, `labels.nii.gz` | generated CT (HU) and NV-Generate labels (`configs/label_dict.json` IDs) |
 | `twin/` | i4h-workflows bundle: `patient_twin.yaml`, `patient_anatomy.usdc` (meshes and CT skin envelope), `volume.npy`, aorta `vessel_mask.npy` and `centerline_*.npy` |
-| `record.json` | characteristics, timings, and every quality metric |
-| `pipeline.log` | upstream inference output and any traceback |
+| `record.json` | characteristics, timings (NV-Generate stages under `nvgenerate`), and every quality metric |
+| `pipeline.log` | upstream inference output, NV-Generate stage times (`[nvgenerate]` lines), and any traceback |
 
 Optionally, run the controlled BMI sweep (the same seeds at BMI 20 to 40), then build
 the figures and tables:

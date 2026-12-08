@@ -410,10 +410,12 @@ python -m patient_digital_twin \
   --classes aorta liver --format usd --output ./output/generated_bmi31.usdc
 ```
 
-On a DGX Station (GB300) the CT decode runs several times slower than on x86.
-`--no-save-mem` stops it from emptying the CUDA cache after every layer, the suspected
-cause; this is an experiment whose effect there has not been measured (NVBug 7201623, see
-the cohort tutorial's [run time by platform](tutorials/cohort_generation/REPORT.md#run-time-by-platform)).
+On a DGX Station (GB300) NV-Generate's decodes run several times slower than on x86.
+`--no-save-mem` stops both, the body-mask decode and the CT decode, from emptying the CUDA
+cache after every layer, the suspected cause; this is an experiment whose effect there has
+not been measured. The run prints each NV-Generate stage's time (`[nvgenerate]` lines) for
+comparison (NVBug 7201623, see the cohort tutorial's
+[run time by platform](tutorials/cohort_generation/REPORT.md#run-time-by-platform)).
 
 To sample whole cohorts from population distributions and quality-check every twin,
 see the [cohort generation tutorial](tutorials/cohort_generation/README.md).

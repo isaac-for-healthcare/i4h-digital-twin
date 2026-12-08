@@ -13,8 +13,9 @@ For each patient sampled from a ``cohort.CohortSpec`` preset, this script:
 
 Outputs, under ``--output``: ``cohort.json`` / ``cohort.csv`` (the sampled cohort and the run
 settings) and ``patients/<id>/`` with ``ct.nii.gz``, ``labels.nii.gz``, ``twin/`` (the bundle),
-``pipeline.log``, and ``record.json``. Rerunning the same command resumes; patients with a
-``record.json`` are skipped. Summarize a cohort with ``make_report.py``.
+``pipeline.log``, and ``record.json`` (NV-Generate's stage times are under ``nvgenerate``).
+Rerunning the same command resumes; patients with a ``record.json`` are skipped. Summarize a
+cohort with ``make_report.py``.
 
 Example::
 
@@ -114,6 +115,8 @@ def process_patient(job: Mapping[str, Any]) -> dict[str, Any]:
             )
             anatomy = generator.to_anatomy_collection()  # Every catalog structure present in the labels.
             record["save_mem"] = generator.save_mem  # NVBug 7201623: compare run times with and without.
+            if generator.generation_stats is not None:  # NVBug 7201623: NV-Generate stage times and decode counters.
+                record["nvgenerate"] = generator.generation_stats
             timings["generate_and_mesh"] = round(time.perf_counter() - started, 1)
             nib.save(generator.label_image, folder / "labels.nii.gz")
             nib.save(ct_nifti(generator.ct_scan), folder / "ct.nii.gz")
@@ -203,8 +206,8 @@ def parser() -> argparse.ArgumentParser:
                         help="Vessels rasterized with navigation centerlines in each bundle (default aorta)")
     result.add_argument("--centerline-spacing-mm", type=float, default=1.5)
     result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
-                        help="Empty the CUDA cache after every layer of the CT decode, as upstream does (default). "
-                             "--no-save-mem is an experiment for slow decodes on DGX Station GB300")
+                        help="Empty the CUDA cache after every layer of the mask and CT decodes, as upstream does "
+                             "(default). --no-save-mem is an experiment for slow decodes on DGX Station GB300")
     result.add_argument("--sample-only", action="store_true", help="Write cohort.json/csv without generating")
     return result
 

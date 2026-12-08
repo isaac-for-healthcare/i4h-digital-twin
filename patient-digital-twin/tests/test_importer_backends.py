@@ -390,3 +390,177 @@ def test_paired_worker_keeps_complete_mask_and_matching_image(monkeypatch, tmp_p
         return
     assert nib.load(mask).shape == nib.load(ct).shape == (3, 4, 5)
     assert np.all(nib.load(ct).get_fdata() == 100)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("save_mem", [True, False])
+def test_worker_reports_stage_times_and_decode_counters(monkeypatch, tmp_path, capsys, save_mem, fail):
+    """NVBug 7201623: one run shows where NV-Generate's time and GPU memory work go, without changing it."""
+    import time
+
+    root = tmp_path / "upstream"
+    (root / "configs").mkdir(parents=True)
+    (root / "configs/environment_rflow-ct.json").write_text(json.dumps({}))
+    (root / "configs/config_infer.json").write_text(json.dumps({}))
+    monkeypatch.setenv("MONAI_DATA_DIRECTORY", str(tmp_path / "data"))
+    monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
+    clock = [100.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+
+    def wait(seconds):
+        clock[0] += seconds
+
+    # Upstream's torch: allocator counters move as the decodes allocate and release.
+    stats = {"num_device_alloc": 0, "num_device_free": 0, "num_alloc_retries": 0, "reserved_bytes.all.peak": 0}
+    cuda_calls = []
+
+    def reset_peak_memory_stats():
+        cuda_calls.append("reset")
+        stats["reserved_bytes.all.peak"] = 0
+
+    cuda = SimpleNamespace(is_initialized=lambda: True, memory_stats=lambda: dict(stats),
+                           synchronize=lambda: cuda_calls.append("sync"), reset_peak_memory_stats=reset_peak_memory_stats)
+    torch = SimpleNamespace(load=lambda *a, **k: {}, tensor=float, cuda=cuda, get_num_threads=lambda: 24)
+    releases = []
+
+    def empty_cuda_cache(save_mem):
+        releases.append(save_mem)
+        if save_mem:
+            stats["num_device_free"] += 1
+
+    maisi = ModuleType("monai.apps.generation.maisi.networks.autoencoderkl_maisi")
+    maisi._empty_cuda_cache = empty_cuda_cache
+    parent = None
+    for name in ("monai", "monai.apps", "monai.apps.generation", "monai.apps.generation.maisi",
+                 "monai.apps.generation.maisi.networks"):
+        package = ModuleType(name)
+        if parent is not None:
+            setattr(parent, name.rsplit(".", 1)[1], package)
+        monkeypatch.setitem(sys.modules, name, package)
+        parent = package
+    parent.autoencoderkl_maisi = maisi
+    monkeypatch.setitem(sys.modules, maisi.__name__, maisi)
+
+    class ReconModel:
+        def __call__(self, z):
+            return self.forward(z)
+
+        def forward(self, z):  # One sliding window: two MAISI layers, each releasing the cache.
+            wait(z)
+            stats["num_device_alloc"] += 2
+            stats["reserved_bytes.all.peak"] = max(stats["reserved_bytes.all.peak"], 2**30 * z)
+            maisi._empty_cuda_cache(True)
+            maisi._empty_cuda_cache(False)  # A layer built with save_mem=False never releases.
+            maisi._empty_cuda_cache(True)
+            return z
+
+    def dynamic_infer(inferer, model, latents):
+        return [model(latents) for _ in range(inferer)]
+
+    forward = ReconModel.forward
+
+    scripts = ModuleType("scripts")
+    for name in ("sample", "sample_mask", "utils_infer", "inference"):
+        setattr(scripts, name, ModuleType(f"scripts.{name}"))
+        monkeypatch.setitem(sys.modules, f"scripts.{name}", getattr(scripts, name))
+    scripts.utils_infer.ReconModel = ReconModel
+    scripts.utils_infer.dynamic_infer = scripts.sample_mask.dynamic_infer = dynamic_infer
+    downloader = ModuleType("scripts.download_model_data")
+    downloader.download_model_data = lambda *args, **kwargs: None
+    monkeypatch.setitem(sys.modules, "scripts.download_model_data", downloader)
+    scripts.sample.filter_mask_with_organs = lambda labels, organs: labels
+
+    # As upstream: each generation step looks its decode up in its own module (sample_mask, utils_infer).
+    def sample_one_mask():
+        wait(3)  # Mask diffusion.
+        scripts.sample_mask.dynamic_infer(8, ReconModel(), 1)  # 8 windows of 1 s.
+        wait(1)  # softmax/argmax on the CPU.
+
+    def sample_one_image():
+        wait(4)  # Latent diffusion.
+        scripts.utils_infer.dynamic_infer(8, ReconModel(), 0.5)
+        if fail:
+            raise RuntimeError("decode failed")
+        wait(0.5)
+
+    scripts.sample.ldm_conditional_sample_one_mask = sample_one_mask
+    scripts.sample.ldm_conditional_sample_one_image = sample_one_image
+    originals = {name: getattr(scripts.sample, name) for name in
+                 ("ldm_conditional_sample_one_mask", "ldm_conditional_sample_one_image")}
+
+    def infer():
+        import os
+
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128,expandable_segments:True")
+        wait(2)  # Loading the models.
+        scripts.sample.ldm_conditional_sample_one_mask()
+        scripts.sample.ldm_conditional_sample_one_image()
+        wait(1.5)  # Quality check and saving.
+        output = Path(json.loads(Path(sys.argv[sys.argv.index("-e") + 1]).read_text())["output_dir"])
+        output.mkdir()
+        nib.save(nib.Nifti1Image(np.ones((3, 4, 5), np.uint8), np.eye(4)), output / "sample_label.nii.gz")
+        nib.save(nib.Nifti1Image(np.full((3, 4, 5), 100, np.float32), np.eye(4)), output / "sample_image.nii.gz")
+
+    scripts.inference.main, scripts.inference.torch = infer, torch
+    monkeypatch.setitem(sys.modules, "scripts", scripts)
+    monkeypatch.chdir(root)
+    mask, ct = tmp_path / "mask.nii.gz", tmp_path / "ct.nii.gz"
+    options = {"demographics": [["age", 55.0]]} if save_mem else {"demographics": [["age", 55.0]], "save_mem": False}
+    monkeypatch.setattr(sys, "argv", ["worker", "12", str(mask), str(ct), json.dumps(options)])
+    code = inspect.getsource(module._generate) + "\nimport sys\n_generate(*sys.argv[1:])\n"
+    if fail:
+        with pytest.raises(RuntimeError, match="decode failed"):
+            exec(compile(code, "<worker>", "exec"), {"__name__": "__main__"})
+    else:
+        exec(compile(code, "<worker>", "exec"), {"__name__": "__main__"})
+    # Every hook is undone, and the decodes released the cache exactly as upstream would.
+    assert {name: getattr(scripts.sample, name) for name in originals} == originals
+    assert scripts.sample_mask.dynamic_infer is scripts.utils_infer.dynamic_infer is dynamic_infer
+    assert ReconModel.forward is forward and maisi._empty_cuda_cache is empty_cuda_cache
+    assert releases == ([True, False, True] * 16 if save_mem else [])  # 16 windows ran, even when the CT failed.
+    stats_file = tmp_path / "nvgenerate_stats.json"
+    if fail:
+        assert not stats_file.exists() and "[nvgenerate]" not in capsys.readouterr().out
+        return
+    report = json.loads(stats_file.read_text())
+    assert report["timings_s"] == {"setup": 2.0, "mask_diffusion": 3.0, "mask_decode": 8.0, "mask_postprocess": 1.0,
+                                   "latent_generation": 4.0, "ct_decode": 4.0, "ct_postprocess": 0.5, "other": 1.5,
+                                   "total": 24.0}
+    released = 16 if save_mem else 0
+    assert report["decodes"] == {
+        "mask_decode": {"windows": 8, "cache_releases": released, "num_device_alloc": 16, "num_device_free": released,
+                        "num_alloc_retries": 0, "peak_reserved_gib": 1.0},
+        "ct_decode": {"windows": 8, "cache_releases": released, "num_device_alloc": 16, "num_device_free": released,
+                      "num_alloc_retries": 0, "peak_reserved_gib": 0.5},
+    }
+    assert report["save_mem"] is save_mem and report["torch_threads"] == 24 and report["peak_reserved_gib"] == 1.0
+    assert report["pytorch_cuda_alloc_conf"] == "max_split_size_mb:128,expandable_segments:True"
+    assert cuda_calls == ["sync", "reset", "sync"] * 2  # Each decode is timed between synchronizations.
+    out = capsys.readouterr().out
+    assert "[nvgenerate] stage times (s): setup 2.0, mask_diffusion 3.0, mask_decode 8.0" in out
+    assert f"[nvgenerate] mask_decode: 8 windows, {released} cache releases" in out
+    assert f"save_mem={save_mem} PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128,expandable_segments:True" in out
+
+
+def test_generation_keeps_the_workers_stage_stats(monkeypatch, tmp_path):
+    """NVBug 7201623: the stage times written next to the mask reach NVGenerateImporter.generation_stats."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "scripts/inference.py").write_text("")
+    (tmp_path / "configs/label_dict.json").write_text(json.dumps({"colon": 62}))
+    runs = iter([{"timings_s": {"total": 52.0}}, None])
+
+    def generate(seed, mask_output, ct_output, options):
+        nib.save(nib.Nifti1Image(np.ones((3, 3, 3), np.uint8) * 62, np.eye(4)), mask_output)
+        nib.save(nib.Nifti1Image(np.full((3, 3, 3), 100, np.float32), np.eye(4)), ct_output)
+        stats = next(runs)
+        if stats is not None:  # A worker that predates the stats file, or a mocked one, writes none.
+            Path(mask_output).with_name("nvgenerate_stats.json").write_text(json.dumps(stats))
+
+    monkeypatch.setattr(module, "_generate", generate)
+    importer = NVGenerateImporter(source_root=tmp_path, seed=3)
+    assert importer.generation_stats is None
+    importer.to_anatomy_collection()
+    assert importer.generation_stats == {"timings_s": {"total": 52.0}}
+    importer.to_anatomy_collection()
+    assert importer.generation_stats is None

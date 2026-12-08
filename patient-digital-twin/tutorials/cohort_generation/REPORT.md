@@ -82,16 +82,30 @@ PyTorch 2.15.0 with CUDA 13.2) on i4h-digital-twin v0.10.0-rc2 in December 2026 
 | DGX Station, GB300 (aarch64) | 16 h 26 min | 290 to 425 s |
 | DGX Spark, GB10 (aarch64) | stopped at 81 of 500 | 536 to 575 s |
 
-Every patient was generated correctly on every host; only the time differs. On GB300 the time
-goes to the CT autoencoder decode: each of its 8 sliding windows took 18 to 26 s, against
-about 0.6 s on x86, with the GPU about 3% busy. MONAI's MAISI autoencoder empties the CUDA
-cache after every split and norm layer of that decode (`save_mem`), and those releases are
-the suspected cause. `generate_cohort.py --no-save-mem` (`NVGenerateImporter(save_mem=False)`)
-skips them without changing the generated CT. On the x86 RTX PRO 6000 one decode window
-then took 0.38 s instead of 0.57 s, and peak reserved GPU memory per generation rose from
-9.7 to 11.1 GiB. The default stays upstream's on every host because the effect on a DGX
-Station or DGX Spark has not been measured yet: until it is, plan for up to 16.5 hours for
-500 patients on GB300.
+Every patient was generated correctly on every host; only the time differs. NV-Generate
+decodes twice per patient, each in 8 sliding windows of MONAI's MAISI autoencoder: first
+the 125-channel body mask (`num_splits` 8), then the CT (`num_splits` 4). In this report's
+x86 run, at three patients in parallel, a mask window took 1.2 to 1.7 s and a CT window 0.5
+to 0.9 s. On GB300 QA timed the CT windows at 18 to 26 s each, with the GPU about 3% busy.
+That accounts for roughly 145 to 210 s of the 270 to 350 s extra per patient. The mask
+decode was not timed there, and it takes the same path. MAISI empties the CUDA cache
+after every split and norm layer of both decodes (`save_mem`), and those releases are the
+suspected cause. Upstream inference also sets `PYTORCH_CUDA_ALLOC_CONF` to
+`max_split_size_mb:128,expandable_segments:True`, under which a release can unmap GPU
+memory that the next layer then maps again.
+
+`generate_cohort.py --no-save-mem` (`NVGenerateImporter(save_mem=False)`) skips the releases
+in both decodes without changing the generated CT. Its x86 figures, 0.38 s instead of
+0.57 s for one CT decode window and 11.1 instead of 9.7 GiB peak reserved GPU memory, come
+from a microbenchmark with random weights and PyTorch's default allocator, not upstream's
+expandable segments, so a real generation may differ. Runs with the current
+`generate_cohort.py` (not this report's) write the time of each NV-Generate stage (mask
+diffusion, mask decode, latent generation, CT decode, and the steps around them) to every
+patient's `pipeline.log` and `record.json` (`nvgenerate`), and for each decode its windows,
+cache releases, allocator counters and peak reserved memory.
+The default stays upstream's on every host because the effect on a DGX Station or DGX
+Spark has not been measured yet: until it is, plan for up to 16.5 hours for 500 patients
+on GB300.
 
 ## Cohort
 

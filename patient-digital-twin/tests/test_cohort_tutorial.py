@@ -223,6 +223,34 @@ def test_process_patient_records_failures_and_resumes(monkeypatch, tmp_path):
     assert generate_cohort.process_patient(job) == record and len(calls) == 1  # Resumed from record.json.
 
 
+def test_process_patient_records_nvgenerate_stage_times(monkeypatch, tmp_path):
+    """NVBug 7201623: every record carries NV-Generate's stage times, even if a later step fails."""
+    pytest.importorskip("vtk")
+    import generate_cohort
+
+    stats = {"timings_s": {"mask_decode": 13.0, "ct_decode": 7.0, "total": 52.0},
+             "decodes": {"mask_decode": {"windows": 8, "cache_releases": 680}}, "save_mem": True}
+
+    class Generated:
+        save_mem, label_image = True, None  # No label image: saving it fails after generation.
+
+        def __init__(self, **kwargs):
+            self.generation_stats = None
+
+        def to_anatomy_collection(self):
+            self.generation_stats = stats
+            return None
+
+    monkeypatch.setattr(generate_cohort, "NVGenerateImporter", Generated)
+    patient = {"id": "P0000", "sex": "F", "age": 50.0, "bmi": 30.0, "seed": 5}
+    job = {"folder": str(tmp_path / "P0000"), "patient": patient, "demographics": {"age": 50.0, "sex": "F", "bmi": 30.0},
+           "source_root": str(tmp_path), "python": None, "spacing": [1.9, 1.9, 2.5], "output_size": [256, 256, 256],
+           "bundle_vessels": ["aorta"], "centerline_spacing_mm": 1.5}
+    record = generate_cohort.process_patient(job)
+    assert record["status"] == "failed" and record["nvgenerate"] == stats
+    assert json.loads((tmp_path / "P0000/record.json").read_text())["nvgenerate"] == stats
+
+
 @pytest.mark.parametrize("flag, expected", [([], True), (["--save-mem"], True), (["--no-save-mem"], False)])
 def test_save_mem_flag_reaches_the_importer(monkeypatch, tmp_path, flag, expected):
     """NVBug 7201623: --no-save-mem opts in to skipping MAISI's cache releases; upstream's is the default."""
