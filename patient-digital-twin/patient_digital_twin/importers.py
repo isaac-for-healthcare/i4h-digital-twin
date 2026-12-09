@@ -425,9 +425,23 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     conditions the mask diffusion on patient characteristics instead of the reference
     liver size, and needs only the model weights. ``spacing`` (mm) and ``output_size``
     (voxels) replace upstream's default output grid. ``"save_mem": false`` stops MONAI's
-    MAISI autoencoder from emptying the CUDA cache after every split and norm layer
-    (``NVGenerateImporter.save_mem``); the computation is unchanged.
+    MAISI autoencoders (mask and CT decode) from emptying the CUDA cache after every split
+    and norm layer (``NVGenerateImporter.save_mem``); the computation is unchanged.
+
+    It prints a ``[nvgenerate]`` line as each generation step and decode ends, so a failed or
+    killed run still shows how far it got. After a successful run it prints per-stage times
+    (importing upstream, preparing data and configs, model setup, mask diffusion, mask decode,
+    mask post-processing, latent generation, CT decode, CT post-processing) and, for each
+    decode, its window count, MAISI cache releases, ``torch.cuda.memory_stats`` allocation
+    counters and peak reserved memory, then writes them to ``nvgenerate_stats.json`` next to
+    ``mask_output`` (NVBug 7201623). These hooks only measure; the generation is unchanged.
+    Outside the times: the interpreter start of a ``-c`` worker, and writing
+    ``nvgenerate_stats.json`` and copying the two NIfTIs out of ``generated/`` at the end.
     """
+    import time
+
+    entered = time.perf_counter()  # Before the upstream imports, which pull in torch and MONAI.
+    import importlib
     import json
     import os
     import shutil
@@ -437,6 +451,8 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
 
     from scripts import inference, sample
     from scripts.download_model_data import download_model_data
+
+    imported = time.perf_counter()
 
     settings = json.loads(options)
     demographics = settings.get("demographics")
@@ -460,26 +476,26 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
     environment["output_dir"] = str(folder / "generated")
     (folder / "environment.json").write_text(json.dumps(environment))
     (folder / "inference.json").write_text(json.dumps(config))
-    maisi: Any = None  # Local annotations are not evaluated, so the -c worker needs no typing import.
-    original_empty_cache = None
-    if settings.get("save_mem", True) is False:
+    release_cache = settings.get("save_mem", True) is not False
+    try:
         from monai.apps.generation.maisi.networks import autoencoderkl_maisi
-
-        # Called by name from every MAISI block, so replacing the module function covers them all.
-        # It is private to MONAI: if a release renames it, decode as upstream does rather than fail.
-        original_empty_cache = getattr(autoencoderkl_maisi, "_empty_cuda_cache", None)
-        if original_empty_cache is None:
-            print("warning: this MONAI has no autoencoderkl_maisi._empty_cuda_cache; save_mem=False is ignored "
-                  "and the CT decode empties the CUDA cache as upstream does", file=sys.stderr)
-        else:
-            maisi = autoencoderkl_maisi
+    except ImportError:
+        if not release_cache:
+            raise
+        autoencoderkl_maisi = None
+    # MAISI blocks release the cache through this module function, so replacing it covers them all (see the
+    # hooks below). It is private to MONAI: if a release renames it, decode as upstream does rather than fail,
+    # and record the releases as not counted.
+    counting_releases = getattr(autoencoderkl_maisi, "_empty_cuda_cache", None) is not None
+    if not release_cache and not counting_releases:
+        release_cache = True
+        print("warning: this MONAI has no autoencoderkl_maisi._empty_cuda_cache; save_mem=False is ignored "
+              "and the decodes empty the CUDA cache as upstream does", file=sys.stderr)
     # Upstream keeps only the conditioning organ in its saved mask; keep every label.
     original_filter, original_argv = sample.filter_mask_with_organs, sys.argv
     original_root = os.environ.get("MONAI_DATA_DIRECTORY")
     original_load = inference.torch.load
     sample.filter_mask_with_organs = lambda labels, organs: labels
-    if maisi is not None:
-        maisi._empty_cuda_cache = lambda save_mem: None
 
     def load_with_tensor_scale_factor(*args, **kwargs):
         # mask_generation_diffusion_unet_v2.pt stores scale_factor as a float, but upstream inference calls
@@ -490,20 +506,141 @@ def _generate(seed: "int | str", mask_output: "str | Path", ct_output: "str | Pa
         return checkpoint
 
     inference.torch.load = load_with_tensor_scale_factor
+
+    # NVBug 7201623: time every stage and count the GPU memory work of both decodes, so one run on a
+    # slow host shows where the time goes. Diagnostic only: each hook calls the upstream function as is.
+    cuda = getattr(inference.torch, "cuda", None)
+    counts = {"windows": 0, "cache_releases": 0}
+    spans, hooks, peak = [], [], [0]
+    decodes: dict = {}  # Local annotations are not evaluated, so the -c worker needs no typing import.
+    counters = ("num_device_alloc", "num_device_free", "num_alloc_retries")
+
+    def cuda_stats(call=None):
+        """torch.cuda.memory_stats() once upstream has started CUDA (after ``call``), else {}."""
+        try:
+            if not cuda.is_initialized():
+                return {}
+            if call:
+                getattr(cuda, call)()
+            stats = cuda.memory_stats()
+        except Exception:  # noqa: BLE001 - diagnostics never stop a generation.
+            return {}
+        peak[0] = max(peak[0], stats.get("reserved_bytes.all.peak", 0))
+        return stats
+
+    def hook(owner, name, wrap):
+        original = getattr(owner, name, None)
+        if original is not None:
+            hooks.append((owner, name, original))
+            setattr(owner, name, wrap(original))
+
+    def timed(stage, decode=False):
+        def wrap(function):
+            def timed_call(*args, **kwargs):
+                if decode:  # Synchronize so queued diffusion kernels are not counted as decode time.
+                    before, counted = cuda_stats("synchronize"), dict(counts)
+                    cuda_stats("reset_peak_memory_stats")
+                start = time.perf_counter()
+                try:
+                    return function(*args, **kwargs)
+                finally:
+                    after = cuda_stats("synchronize") if decode else {}
+                    spans.append((stage, start, time.perf_counter()))
+                    if decode:
+                        entry = decodes.setdefault(stage, dict.fromkeys(("windows", "cache_releases", *counters), 0))
+                        for key in counts:
+                            entry[key] += counts[key] - counted[key]
+                        for key in counters:
+                            entry[key] += after.get(key, 0) - before.get(key, 0)
+                        entry["peak_reserved_gib"] = round(max(entry.get("peak_reserved_gib", 0),
+                                                               after.get("reserved_bytes.all.peak", 0) / 2**30), 2)
+                        if not counting_releases:
+                            entry["cache_releases"] = None  # Not hooked, so not counted.
+                    # Printed as each step ends, so a run that fails or is killed later still shows it.
+                    print(f"[nvgenerate] {stage} {spans[-1][2] - start:.1f} s"
+                          + (f", {describe(decodes[stage])}" if decode else ""), flush=True)
+            return timed_call
+        return wrap
+
+    def describe(entry):
+        releases = "not counted" if entry["cache_releases"] is None else entry["cache_releases"]
+        return f"{entry['windows']} windows, cache releases {releases}"
+
+    def count_windows(forward):
+        def counted_forward(*args, **kwargs):
+            counts["windows"] += 1
+            return forward(*args, **kwargs)
+        return counted_forward
+
+    def count_releases(release):
+        def maisi_release(save_mem):  # MAISI passes its layer's save_mem; save_mem=False skips every release.
+            if release_cache:
+                counts["cache_releases"] += bool(save_mem)
+                release(save_mem)
+        return maisi_release
+
+    def upstream(name):
+        try:
+            return importlib.import_module(f"scripts.{name}")
+        except ImportError:
+            return None
+
     sys.argv = ["inference", "-t", "configs/config_network_rflow.json", "-e", str(folder / "environment.json"),
                 "-i", str(folder / "inference.json"), "--random-seed", str(seed), "--version", "rflow-ct"]
     os.environ["MONAI_DATA_DIRECTORY"] = data_root  # Inference resolves (and downloads into) the same root.
     try:
+        sample_mask, utils_infer = upstream("sample_mask"), upstream("utils_infer")
+        hook(sample, "ldm_conditional_sample_one_mask", timed("mask_generation"))
+        hook(sample, "ldm_conditional_sample_one_image", timed("image_generation"))
+        hook(sample_mask, "dynamic_infer", timed("mask_decode", decode=True))
+        hook(utils_infer, "dynamic_infer", timed("ct_decode", decode=True))
+        hook(getattr(utils_infer, "ReconModel", None), "forward", count_windows)  # One call per decode window.
+        hook(autoencoderkl_maisi, "_empty_cuda_cache", count_releases)
+        started = time.perf_counter()
         inference.main()
     finally:
+        finished = time.perf_counter()
         sample.filter_mask_with_organs, sys.argv = original_filter, original_argv
         inference.torch.load = original_load
-        if maisi is not None:
-            maisi._empty_cuda_cache = original_empty_cache
+        for owner, name, original in reversed(hooks):
+            setattr(owner, name, original)
         if original_root is None:
             os.environ.pop("MONAI_DATA_DIRECTORY", None)
         else:
             os.environ["MONAI_DATA_DIRECTORY"] = original_root
+    # Each generation step splits at its decode: diffusion before, post-processing after.
+    phases = {"mask_generation": ("mask_diffusion", "mask_decode", "mask_postprocess"),
+              "image_generation": ("latent_generation", "ct_decode", "ct_postprocess")}
+    timings = {"import": imported - entered, "prepare": started - imported,  # Data check, configs and hooks.
+               "setup": (min(span[1] for span in spans) if spans else finished) - started}
+    for stage, start, end in spans:
+        if stage in phases:
+            first, decode, last = phases[stage]
+            inner = [span for span in spans if span[0] == decode and start <= span[1] and span[2] <= end]
+            timings[first] = timings.get(first, 0) + (inner[0][1] if inner else end) - start
+            timings[last] = timings.get(last, 0) + end - (inner[-1][2] if inner else end)
+        else:
+            timings[stage] = timings.get(stage, 0) + end - start
+    timings = {key: timings[key] for key in ("import", "prepare", "setup", *phases["mask_generation"],
+                                             *phases["image_generation"]) if key in timings}
+    timings["other"] = finished - entered - sum(timings.values())  # Quality check and writing the NIfTIs.
+    timings["total"] = finished - entered
+    stats = {"timings_s": {key: round(value, 2) for key, value in timings.items()}, "decodes": decodes,
+             "save_mem": release_cache, "pytorch_cuda_alloc_conf": os.environ.get("PYTORCH_CUDA_ALLOC_CONF"),
+             "peak_reserved_gib": round(max([peak[0] / 2**30] + [d["peak_reserved_gib"] for d in decodes.values()]), 2)}
+    try:
+        stats["torch_threads"] = inference.torch.get_num_threads()
+    except Exception:  # noqa: BLE001
+        stats["torch_threads"] = None
+    print("[nvgenerate] stage times (s): " + ", ".join(f"{k} {v}" for k, v in stats["timings_s"].items()), flush=True)
+    for stage, entry in decodes.items():
+        print(f"[nvgenerate] {stage}: {describe(entry)}, device alloc/free {entry['num_device_alloc']}/"
+              f"{entry['num_device_free']}, alloc retries {entry['num_alloc_retries']}, peak reserved "
+              f"{entry['peak_reserved_gib']} GiB", flush=True)
+    print(f"[nvgenerate] save_mem={release_cache} PYTORCH_CUDA_ALLOC_CONF={stats['pytorch_cuda_alloc_conf']} "
+          f"torch threads {stats['torch_threads']}", flush=True)
+    # NVGenerateImporter reads this file back (generation_stats).
+    Path(mask_output).with_name("nvgenerate_stats.json").write_text(json.dumps(stats))
     images = list((folder / "generated").glob("*_image.nii.gz"))
     if len(images) != 1:
         raise RuntimeError(f"Expected one generated CT, found {len(images)}")
@@ -596,14 +733,19 @@ class NVGenerateImporter:
             seed: Seed for every generation (default: a fresh random seed per call).
             spacing / output_size: Output grid in mm and voxels (default: upstream
                 ``configs/config_infer.json``, 256³ voxels at 1.5 x 1.5 x 2.0 mm).
-            save_mem: Let MONAI's MAISI autoencoder empty the CUDA cache after every split and
-                norm layer while decoding (upstream's default, ``True``). ``False`` skips those
-                releases: the output is unchanged, but the process running inference keeps that
-                memory reserved after decoding (measured on an x86 RTX PRO 6000: 11.1 instead of
-                9.7 GiB peak reserved for one decode window, which took 0.38 instead of 0.57 s). An
-                experiment for aarch64 hosts such as DGX Station GB300, where the decode is far
-                slower than on x86 and these releases are the suspected cause (NVBug 7201623); its
-                effect there has not been measured.
+            save_mem: Let MONAI's MAISI autoencoders empty the CUDA cache after every split and
+                norm layer while decoding, in both the mask decode and the CT decode (upstream's
+                default, ``True``). ``False`` skips those releases: the output is unchanged, but
+                the process running inference keeps that memory reserved after decoding. On an x86
+                RTX PRO 6000 (one patient) it took the CT decode from 4.2 to 2.1 s and the mask
+                decode from 10.0 to 9.5 s, but with the ``expandable_segments:True`` that upstream
+                inference sets in ``PYTORCH_CUDA_ALLOC_CONF`` the mask decode reserved the whole
+                GPU (93.5 GiB, against 12.9 GiB by default). Set
+                ``PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`` with it (upstream keeps a value
+                already set): 26.7 GiB peak, same decode times. An experiment for aarch64 hosts
+                (DGX Station GB300, DGX Spark), where the cohort run was measured far slower than
+                on x86, these releases are the suspected cause, and the effect has not been
+                measured (NVBug 7201623).
         """
         self.root = Path(source_root or os.environ.get("NV_GENERATE_ROOT", ".")).resolve()
         self.python_executable = python_executable
@@ -627,12 +769,14 @@ class NVGenerateImporter:
         self.seed: int | None = None
         self.ct_scan: ScanVolume | None = None
         self.label_image: SpatialImage | None = None
+        #: Stage times and decode memory counters of the last generation (see ``_generate``), or None.
+        self.generation_stats: dict[str, Any] | None = None
 
     def to_anatomy_collection(self, *, names: Iterable[str] | None = None) -> AnatomyCollection:
         """Generate a patient (fresh random seed unless one was given) and mesh ``names`` (default: all)."""
         from .scan_volume import from_nifti
 
-        self.ct_scan = self.label_image = None
+        self.ct_scan = self.label_image = self.generation_stats = None
         if not (self.root / "scripts/inference.py").is_file():
             raise ImportError("NV-Generate-CTMR source is missing: clone "
                               "https://github.com/NVIDIA-Medtech/NV-Generate-CTMR and pass source_root.")
@@ -654,6 +798,9 @@ class NVGenerateImporter:
                 code = inspect.getsource(_generate) + "\nimport sys\n_generate(*sys.argv[1:])\n"
                 subprocess.run([str(self.python_executable), "-c", code, str(seed), str(mask_path),
                                 str(ct_path), options], cwd=self.root, check=True)
+            stats_path = Path(temp) / "nvgenerate_stats.json"  # Written by _generate next to the mask.
+            # Kept as soon as it is read, so callers still have it if loading or meshing fails below.
+            self.generation_stats = json.loads(stats_path.read_text()) if stats_path.is_file() else None
             mask_image, ct_image = _load_nifti(mask_path), _load_nifti(ct_path)
             if mask_image.shape != ct_image.shape or not np.allclose(
                 nifti_affine_m(mask_image), nifti_affine_m(ct_image)

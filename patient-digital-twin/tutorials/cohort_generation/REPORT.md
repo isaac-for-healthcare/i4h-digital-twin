@@ -80,18 +80,46 @@ PyTorch 2.15.0 with CUDA 13.2) on i4h-digital-twin v0.10.0-rc2 in December 2026 
 | x86_64, RTX PRO 6000 Blackwell (this report) | 2.9 h | 62 s (median) |
 | x86_64 server, QA control | 3 h 18 min | 66 to 75 s |
 | DGX Station, GB300 (aarch64) | 16 h 26 min | 290 to 425 s |
-| DGX Spark, GB10 (aarch64) | stopped at 81 of 500 | 536 to 575 s |
+| DGX Spark, GB10 (aarch64) | stopped at 81 of 500; a later run had not finished after 12 h | 536 to 575 s |
 
-Every patient was generated correctly on every host; only the time differs. On GB300 the time
-goes to the CT autoencoder decode: each of its 8 sliding windows took 18 to 26 s, against
-about 0.6 s on x86, with the GPU about 3% busy. MONAI's MAISI autoencoder empties the CUDA
-cache after every split and norm layer of that decode (`save_mem`), and those releases are
-the suspected cause. `generate_cohort.py --no-save-mem` (`NVGenerateImporter(save_mem=False)`)
-skips them without changing the generated CT. On the x86 RTX PRO 6000 one decode window
-then took 0.38 s instead of 0.57 s, and peak reserved GPU memory per generation rose from
-9.7 to 11.1 GiB. The default stays upstream's on every host because the effect on a DGX
-Station or DGX Spark has not been measured yet: until it is, plan for up to 16.5 hours for
-500 patients on GB300.
+Every patient was generated correctly on every host; only the time differs. NV-Generate
+decodes twice per patient, each in 8 sliding windows of MONAI's MAISI autoencoder: first
+the 125-channel body mask (`num_splits` 8), then the CT (`num_splits` 4). In this report's
+x86 run, at three patients in parallel, a mask window took 1.2 to 1.7 s and a CT window 0.5
+to 1.0 s. On GB300 QA watched an 8-window decode take 18 to 26 s per window, with the GPU
+about 3% busy. QA attributed it to the CT decode, but cited the mask autoencoder's
+`num_splits` 8, so which decode it was is not confirmed, and the other one was not timed
+there. QA's typical GB300 patient took 340 to 420 s against 66 to 75 s on x86, about 270 to
+350 s extra. Both decodes take the same MAISI path: it empties the CUDA cache after every
+split and norm layer (`save_mem`), and those releases are the suspected cause. Upstream
+inference also sets `PYTORCH_CUDA_ALLOC_CONF` to
+`max_split_size_mb:128,expandable_segments:True`, under which a release can unmap GPU
+memory that the next layer then maps again.
+
+`generate_cohort.py --no-save-mem` (`NVGenerateImporter(save_mem=False)`) skips the releases
+in both decodes. On x86 (RTX PRO 6000 Blackwell, one patient at one worker, three runs of each
+setting, median and range; `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128` is the allocator
+without expandable segments, which upstream inference keeps when it is already set):
+
+| Setting | Mask decode | CT decode | Peak reserved GPU memory |
+| --- | --- | --- | --- |
+| Default (`--save-mem`, upstream's allocator) | 10.0 s (10.0 to 10.9) | 4.2 s (4.1 to 4.2) | 12.9 GiB |
+| `--save-mem`, `max_split_size_mb:128` | 9.8 s (9.6 to 10.4) | 3.3 s (3.3 to 3.3) | 12.8 GiB |
+| `--no-save-mem`, upstream's allocator | 9.5 s (9.3 to 9.6) | 2.1 s (2.1 to 2.1) | 93.5 GiB, the whole GPU (one allocation retry) |
+| `--no-save-mem`, `max_split_size_mb:128` | 9.0 s (8.9 to 9.1) | 2.1 s (2.1 to 2.1) | 26.7 GiB |
+
+The CT and labels were voxel-identical in all twelve runs. On x86 `--no-save-mem` halves the
+CT decode and saves about 3 s of decoding per patient, less than the run-to-run spread of a
+whole patient (55 to 67 s); with upstream's allocator it filled the GPU. Its effect on
+a DGX Station or DGX Spark has not been measured. Runs with the
+current `generate_cohort.py` (not this report's) write the time of each NV-Generate stage
+(importing torch and MONAI, mask diffusion, mask decode, latent generation, CT decode, and
+the steps around them) to every patient's `pipeline.log` and `record.json` (`nvgenerate`),
+and for each decode its windows, cache releases, allocator counters and peak reserved
+memory. `generate_and_mesh` minus `nvgenerate.timings_s.total` is then the generation
+process's start, copying and loading the NIfTIs, and meshing. The default stays upstream's
+on every host because the effect on a DGX Station or DGX Spark has not been measured yet:
+until it is, plan for up to 16.5 hours for 500 patients on GB300, and longer on DGX Spark.
 
 ## Cohort
 

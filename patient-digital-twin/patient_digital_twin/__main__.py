@@ -123,8 +123,8 @@ def run_pipeline(
         series_uid: DICOM series to use when a directory contains several.
         demographics / seed: nvgenerate only. Patient characteristics such as
             ``{"age": 55, "sex": "F", "bmi": 31}`` (see ``NVGenerateImporter``) and a fixed seed.
-        save_mem: nvgenerate only. ``False`` stops the CT decode from emptying the CUDA cache after
-            every layer (``NVGenerateImporter`` ``save_mem``; an experiment for DGX Station GB300).
+        save_mem: nvgenerate only. ``False`` stops the mask and CT decodes from emptying the CUDA
+            cache after every layer (``NVGenerateImporter`` ``save_mem``; an experiment for DGX Station and DGX Spark).
         workflow: Optional ``PatientWorkflow`` that refines the body and writes the output instead.
         allow_disconnected_centerline: Publish a bundle whose navigation centerline has more than
             one component, with a warning, instead of refusing it. For consumers that handle
@@ -242,8 +242,10 @@ def parser() -> argparse.ArgumentParser:
                         help="nvgenerate: patient characteristics, e.g. age=55 sex=F bmi=31 (bmi or weight)")
     result.add_argument("--seed", type=int, help="nvgenerate: fixed generation seed (default: random)")
     result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
-                        help="nvgenerate: empty the CUDA cache after every layer of the CT decode, as upstream "
-                             "does (default). --no-save-mem is an experiment for slow decodes on DGX Station GB300")
+                        help="nvgenerate: empty the CUDA cache after every layer of the mask and CT decodes, as "
+                             "upstream does (default). --no-save-mem is an experiment for slow decodes on DGX "
+                             "Station and DGX Spark; set PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128 with it "
+                             "(with upstream's expandable segments it reserved the whole GPU on x86)")
     result.add_argument("--allow-disconnected-centerline", action="store_true",
                         help="bundle: publish a navigation centerline with several components, with a warning, "
                              "instead of failing (for consumers that handle disconnected graphs)")

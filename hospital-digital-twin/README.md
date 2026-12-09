@@ -65,7 +65,7 @@ into thousands of training episodes without additional human effort.
 
 **Isaac Sim** is the physics and rendering engine. You use it to *author* assets — placing
 meshes, configuring physics properties, lighting, and exporting USD files. It is the
-right tool when you are building or inspecting a scene visually. [IsaacSim documentation](https://docs.isaacsim.omniverse.nvidia.com/6.0.1/index.html)
+right tool when you are building or inspecting a scene visually. [IsaacSim documentation](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/index.html)
 
 > **Known issue on compute capability 10.x GPUs (DGX Station GB300, B200).** Isaac Sim starts with its DL denoiser
 > (DLSS Ray Reconstruction) on, which these GPUs cannot create with current drivers: the viewport stays black and the

@@ -13,8 +13,9 @@ For each patient sampled from a ``cohort.CohortSpec`` preset, this script:
 
 Outputs, under ``--output``: ``cohort.json`` / ``cohort.csv`` (the sampled cohort and the run
 settings) and ``patients/<id>/`` with ``ct.nii.gz``, ``labels.nii.gz``, ``twin/`` (the bundle),
-``pipeline.log``, and ``record.json``. Rerunning the same command resumes; patients with a
-``record.json`` are skipped. Summarize a cohort with ``make_report.py``.
+``pipeline.log``, and ``record.json`` (NV-Generate's stage times are under ``nvgenerate``).
+Rerunning the same command resumes; patients with a ``record.json`` are skipped. Summarize a
+cohort with ``make_report.py``.
 
 Example::
 
@@ -105,6 +106,7 @@ def process_patient(job: Mapping[str, Any]) -> dict[str, Any]:
     record: dict[str, Any] = {"id": patient["id"], "patient": patient, "demographics": job["demographics"],
                               "status": "failed", "timings_s": {}}
     timings, started = record["timings_s"], time.perf_counter()
+    generator = None
     with _output_to(folder / "pipeline.log"):
         try:
             generator = NVGenerateImporter(
@@ -114,6 +116,8 @@ def process_patient(job: Mapping[str, Any]) -> dict[str, Any]:
             )
             anatomy = generator.to_anatomy_collection()  # Every catalog structure present in the labels.
             record["save_mem"] = generator.save_mem  # NVBug 7201623: compare run times with and without.
+            if generator.generation_stats is not None:  # NVBug 7201623: NV-Generate stage times and decode counters.
+                record["nvgenerate"] = generator.generation_stats
             timings["generate_and_mesh"] = round(time.perf_counter() - started, 1)
             nib.save(generator.label_image, folder / "labels.nii.gz")
             nib.save(ct_nifti(generator.ct_scan), folder / "ct.nii.gz")
@@ -143,6 +147,11 @@ def process_patient(job: Mapping[str, Any]) -> dict[str, Any]:
             timings["qc"] = round(time.perf_counter() - step, 1)
             record["status"] = "ok"
         except Exception as exc:  # noqa: BLE001 - one failed patient must not stop the cohort.
+            # NVBug 7201623: keep the stage times of a generation that finished before meshing or a later step failed.
+            stats = getattr(generator, "generation_stats", None)  # This handler must not raise.
+            if stats is not None:
+                record.setdefault("save_mem", getattr(generator, "save_mem", None))
+                record.setdefault("nvgenerate", stats)
             record["error"] = f"{type(exc).__name__}: {exc}"
             record["traceback"] = traceback.format_exc()
             _log(folder, record["traceback"])
@@ -203,8 +212,10 @@ def parser() -> argparse.ArgumentParser:
                         help="Vessels rasterized with navigation centerlines in each bundle (default aorta)")
     result.add_argument("--centerline-spacing-mm", type=float, default=1.5)
     result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
-                        help="Empty the CUDA cache after every layer of the CT decode, as upstream does (default). "
-                             "--no-save-mem is an experiment for slow decodes on DGX Station GB300")
+                        help="Empty the CUDA cache after every layer of the mask and CT decodes, as upstream does "
+                             "(default). --no-save-mem is an experiment for slow decodes on DGX Station and DGX Spark; "
+                             "set PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128 with it (with upstream's "
+                             "expandable segments it reserved the whole GPU on x86)")
     result.add_argument("--sample-only", action="store_true", help="Write cohort.json/csv without generating")
     return result
 
