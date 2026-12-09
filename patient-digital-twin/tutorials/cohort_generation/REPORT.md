@@ -97,10 +97,21 @@ inference also sets `PYTORCH_CUDA_ALLOC_CONF` to
 memory that the next layer then maps again.
 
 `generate_cohort.py --no-save-mem` (`NVGenerateImporter(save_mem=False)`) skips the releases
-in both decodes without changing the generated CT. On x86 a microbenchmark of one CT decode
-window (random weights, PyTorch's default allocator rather than upstream's expandable
-segments) gave 11.1 instead of 9.7 GiB peak reserved GPU memory, so a real generation may
-need more. Its effect on decode time has not been measured on any host. Runs with the
+in both decodes. On x86 (RTX PRO 6000 Blackwell, one patient at one worker, three runs of each
+setting, median and range; `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128` is the allocator
+without expandable segments, which upstream inference keeps when it is already set):
+
+| Setting | Mask decode | CT decode | Peak reserved GPU memory |
+| --- | --- | --- | --- |
+| Default (`--save-mem`, upstream's allocator) | 10.0 s (10.0 to 10.9) | 4.2 s (4.1 to 4.2) | 12.9 GiB |
+| `--save-mem`, `max_split_size_mb:128` | 9.8 s (9.6 to 10.4) | 3.3 s (3.3 to 3.3) | 12.8 GiB |
+| `--no-save-mem`, upstream's allocator | 9.5 s (9.3 to 9.6) | 2.1 s (2.1 to 2.1) | 93.5 GiB, the whole GPU (one allocation retry) |
+| `--no-save-mem`, `max_split_size_mb:128` | 9.0 s (8.9 to 9.1) | 2.1 s (2.1 to 2.1) | 26.7 GiB |
+
+The CT and labels were voxel-identical in all twelve runs. On x86 `--no-save-mem` halves the
+CT decode and saves about 3 s of decoding per patient, less than the run-to-run spread of a
+whole patient (55 to 67 s); with upstream's allocator it filled the GPU. Its effect on
+a DGX Station or DGX Spark has not been measured. Runs with the
 current `generate_cohort.py` (not this report's) write the time of each NV-Generate stage
 (importing torch and MONAI, mask diffusion, mask decode, latent generation, CT decode, and
 the steps around them) to every patient's `pipeline.log` and `record.json` (`nvgenerate`),

@@ -243,12 +243,16 @@ decodes (the body mask's and the CT's; which one is not confirmed) take 18 to 26
 window, and the other was not timed. Both decodes go through MONAI's MAISI autoencoder,
 which empties the CUDA cache after every split and norm layer. Those cache releases are the
 suspected cause, but this has not been confirmed. `--no-save-mem` skips them in both
-decodes, as an experiment: it does not change the generated CT, but each generation
-process keeps its cached GPU memory. A one-window x86 microbenchmark measured about
-1.4 GiB more at peak, but with random weights and PyTorch's default allocator rather than
-the expandable segments upstream inference sets, so a real run may need more. Its effect on
-decode time has not been measured. On DGX Spark, where the
-GPU shares the 128 GB system memory, try it with fewer workers first. Each patient's
+decodes, as an experiment. On x86 (one patient, RTX PRO 6000, three runs per setting) the
+CT and labels were voxel-identical with and without it, and it took the CT decode from
+4.2 to 2.1 s and the mask decode from 10.0 to 9.5 s, about 3 s of a 60 s patient. Whether it
+helps on a DGX Station or DGX Spark has not been measured. Each generation process then keeps
+its cached GPU memory: with upstream's allocator setting (`expandable_segments:True`) the
+mask decode reserved the whole 96 GB GPU (93.5 GiB, after one allocation retry), against
+12.9 GiB by default. With `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128` set as well
+(upstream inference keeps a value that is already set) the peak was 26.7 GiB and the
+decodes were as fast, so set both. On DGX Spark, where the GPU shares the 128 GB system
+memory, start with one worker. Each patient's
 `pipeline.log` (`[nvgenerate]` lines, one as each stage ends) and `record.json`
 (`nvgenerate`) give the time of every NV-Generate stage, from importing torch and MONAI
 on, and each decode's cache releases and peak memory.

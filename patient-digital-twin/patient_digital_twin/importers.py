@@ -736,14 +736,16 @@ class NVGenerateImporter:
             save_mem: Let MONAI's MAISI autoencoders empty the CUDA cache after every split and
                 norm layer while decoding, in both the mask decode and the CT decode (upstream's
                 default, ``True``). ``False`` skips those releases: the output is unchanged, but
-                the process running inference keeps that memory reserved after decoding. A
-                microbenchmark of one CT decode window on an x86 RTX PRO 6000 (random weights) gave
-                11.1 instead of 9.7 GiB peak reserved, but it used PyTorch's default allocator, not
-                the ``expandable_segments:True`` that upstream inference sets in
-                ``PYTORCH_CUDA_ALLOC_CONF``, so a real generation may differ. Its effect on decode
-                time has not been measured. An experiment for aarch64 hosts (DGX Station GB300,
-                DGX Spark), where the cohort run was measured far slower than on x86 and these
-                releases are the suspected cause (NVBug 7201623).
+                the process running inference keeps that memory reserved after decoding. On an x86
+                RTX PRO 6000 (one patient) it took the CT decode from 4.2 to 2.1 s and the mask
+                decode from 10.0 to 9.5 s, but with the ``expandable_segments:True`` that upstream
+                inference sets in ``PYTORCH_CUDA_ALLOC_CONF`` the mask decode reserved the whole
+                GPU (93.5 GiB, against 12.9 GiB by default). Set
+                ``PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128`` with it (upstream keeps a value
+                already set): 26.7 GiB peak, same decode times. An experiment for aarch64 hosts
+                (DGX Station GB300, DGX Spark), where the cohort run was measured far slower than
+                on x86, these releases are the suspected cause, and the effect has not been
+                measured (NVBug 7201623).
         """
         self.root = Path(source_root or os.environ.get("NV_GENERATE_ROOT", ".")).resolve()
         self.python_executable = python_executable

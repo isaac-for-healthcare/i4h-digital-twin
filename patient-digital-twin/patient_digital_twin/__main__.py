@@ -244,7 +244,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--save-mem", action=argparse.BooleanOptionalAction, default=True,
                         help="nvgenerate: empty the CUDA cache after every layer of the mask and CT decodes, as "
                              "upstream does (default). --no-save-mem is an experiment for slow decodes on DGX "
-                             "Station and DGX Spark")
+                             "Station and DGX Spark; set PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128 with it "
+                             "(with upstream's expandable segments it reserved the whole GPU on x86)")
     result.add_argument("--allow-disconnected-centerline", action="store_true",
                         help="bundle: publish a navigation centerline with several components, with a warning, "
                              "instead of failing (for consumers that handle disconnected graphs)")

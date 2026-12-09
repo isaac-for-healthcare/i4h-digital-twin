@@ -414,7 +414,11 @@ On a DGX Station (GB300) one of NV-Generate's decodes (attributed to the CT deco
 measured several times slower than on x86; the other, which takes the same path, has not
 been timed there, and DGX Spark is slower still. `--no-save-mem` stops both, the body-mask
 decode and the CT decode, from emptying the CUDA cache after every layer, the suspected
-cause; this is an experiment whose effect there has not been measured. The run prints each
+cause; this is an experiment whose effect there has not been measured. On x86 it gave an
+identical CT and halved the CT decode (4.2 to 2.1 s, about 3 s per patient with the mask
+decode), but with upstream's `expandable_segments:True` allocator setting it reserved the
+whole GPU (93.5 GiB); set `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128` with it (26.7 GiB
+peak, against 12.9 GiB by default). The run prints each
 NV-Generate stage's time (`[nvgenerate]` lines) for comparison (NVBug 7201623, see the
 cohort tutorial's
 [run time by platform](tutorials/cohort_generation/REPORT.md#run-time-by-platform)).
