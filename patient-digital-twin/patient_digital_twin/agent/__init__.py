@@ -16,7 +16,7 @@ from .prompts import validate_task_scope
 ALLOW_BLENDER_CODE_ENV = 'I4H_ALLOW_BLENDER_CODE'
 BACKENDS = ('codex', 'claude')
 # Codex sessions use these unless a model or effort is given; Claude uses its SDK defaults.
-DEFAULT_CODEX_MODEL = 'gpt-6.2-astra'
+DEFAULT_CODEX_MODEL = 'gpt-6.3-astra'
 DEFAULT_CODEX_EFFORT = 'low'
 # Reasoning effort levels each SDK accepts; a model may support fewer.
 EFFORTS = {'codex': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'),
