@@ -32,7 +32,7 @@ editing = [
   "patient-digital-twin[pipeline]",
   "Pillow>=10",
   "mcp>=1.26,<2",
-  "openai-codex>=0.172,<0.173",
+  "openai-codex>=0.177.4,<0.178",
   "claude-agent-sdk>=0.2.154,<0.3",
 ]
 # TRELLIS.2 texturing. `patient-digital-twin setup texture` then builds its pinned CUDA extensions.

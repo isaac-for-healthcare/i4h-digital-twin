@@ -46,7 +46,7 @@ Pass `--agent-task` (`complete`, `repair`, `refine`, `texture`) + `--agent-targe
 ### Runtime, validation, and recovery
 
 - **Blender modes (`--blender-mode`)**: `auto` (reuse local MCP or launch Blender/Xvfb), `virtual` (private Xvfb), `existing` (attach only).
-- **Backends**: Codex defaults to `gpt-6.2-astra` (`low` effort, `--token-budget 100000`); Claude uses SDK defaults (`--max-turns 30`, `--budget-usd 5`). `--timeout` defaults to 900s.
+- **Backends**: Codex defaults to `gpt-6.3-astra` (`low` effort, `--token-budget 100000`); Claude uses SDK defaults (`--max-turns 30`, `--budget-usd 5`). `--timeout` defaults to 900s.
 - **Validation**: Preserves mesh identities (`i4h_path`), CT, visibility, and bundle contracts; regenerates centerlines/vessel regions on geometry edits. Meshes that `quality.repair` would change fail back to the agent (up to `--max-repairs`, default 2).
 - **Recovery**: Failed runs retain the workspace (`input.usdc`, `task_prompt.txt`, `mcp.log`, and `edited.blend` once saved) so `resume` continues from the last save or restarts from the prepared input:
 
