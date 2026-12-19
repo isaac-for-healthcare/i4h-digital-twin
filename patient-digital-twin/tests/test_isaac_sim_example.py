@@ -96,3 +96,79 @@ def test_a_failed_view_prints_its_traceback_before_closing(monkeypatch, tmp_path
     err = capsys.readouterr().err
     assert "Traceback (most recent call last)" in err
     assert "ImportError" in err or "ModuleNotFoundError" in err
+
+
+class _Frames:
+    """Fake renderer: each capture returns the next queued frame; counts captures and Kit updates."""
+
+    def __init__(self, *frames):
+        self.frames = list(frames)
+        self.steps = 0
+        self.updates = 0
+
+    def step(self):
+        self.steps += 1
+
+    def get_data(self):
+        return self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+
+    def update(self):
+        self.updates += 1
+
+
+def _rendered():
+    np = pytest.importorskip("numpy")
+    image = np.zeros((4, 4, 4), dtype=np.uint8)
+    image[1:3, 1:3, :3] = 200
+    image[..., 3] = 255
+    return image
+
+
+def _uniform(value=0):
+    np = pytest.importorskip("numpy")
+    return np.full((4, 4, 4), value, dtype=np.uint8)
+
+
+def test_a_rendered_first_capture_is_used_without_extra_frames():
+    frames = _Frames(_rendered())
+    pixels = isaac_sim.capture_rendered(frames, frames.step, frames.get_data)
+    assert pixels is frames.frames[0]
+    assert (frames.steps, frames.updates) == (1, 0)
+
+
+def test_a_blank_first_capture_is_retried_after_more_frames(capsys):
+    """NVBug 7241647: the first capture after the stage loads can be blank; a later frame renders."""
+    frames = _Frames(_uniform(), _rendered())
+    pixels = isaac_sim.capture_rendered(frames, frames.step, frames.get_data, attempts=5, frames_between=3)
+    assert isaac_sim._is_rendered(pixels)
+    assert (frames.steps, frames.updates) == (2, 3)
+    assert "captured on attempt 2 of 5" in capsys.readouterr().out
+
+
+def test_a_view_that_stays_blank_still_fails_after_a_bounded_number_of_captures():
+    frames = _Frames(_uniform())
+    with pytest.raises(RuntimeError, match=r"Viewer produced an empty or uniform image \(4 captures\)"):
+        isaac_sim.capture_rendered(frames, frames.step, frames.get_data, attempts=4, frames_between=2)
+    assert (frames.steps, frames.updates) == (4, 6)
+
+
+def test_a_solid_colour_capture_is_not_a_rendered_image():
+    """The old check took the std over all channels together, so a flat red frame passed."""
+    np = pytest.importorskip("numpy")
+    red = np.zeros((4, 4, 4), dtype=np.uint8)
+    red[..., 0] = 255
+    red[..., 3] = 255
+    assert not isaac_sim._is_rendered(red)
+    assert not isaac_sim._is_rendered(np.zeros((0, 0, 4), dtype=np.uint8))
+    assert isaac_sim._is_rendered(_rendered())
+
+
+def test_a_renderer_error_is_not_retried():
+    frames = _Frames(_rendered())
+
+    def broken():
+        raise RuntimeError("renderer failed")
+
+    with pytest.raises(RuntimeError, match="renderer failed"):
+        isaac_sim.capture_rendered(frames, broken, frames.get_data)
+    assert frames.updates == 0
