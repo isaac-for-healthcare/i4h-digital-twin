@@ -2669,7 +2669,7 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'editing'", specifier = ">=1.26,<2" },
     { name = "monai", marker = "extra == 'nvgenerate'", specifier = ">=1.5" },
     { name = "monai", marker = "extra == 'nvsegment'", specifier = ">=1.5" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10,<2.5" },
     { name = "nibabel", specifier = ">=5.0" },
     { name = "ninja", marker = "extra == 'texture'" },
     { name = "numpy", specifier = ">=1.24" },
