@@ -25,6 +25,10 @@ RESOLUTION = (960, 720)
 #: 6938872); every frame's render then fails and no screenshot is written (NVBug 7176728).
 DL_DENOISER_OFF = "--/rtx-transient/dldenoiser/enabled=false"
 NO_DL_DENOISER_MAJORS = ("10",)
+#: The first capture after the stage loads can come back blank while the renderer is still starting
+#: ("Timeout waiting for viewport"); a later frame of the same view renders (NVBug 7241647).
+CAPTURE_ATTEMPTS = 5
+FRAMES_BETWEEN_CAPTURES = 10
 
 
 def _gpu_compute_capabilities() -> list[str]:
@@ -50,6 +54,32 @@ def kit_extra_args() -> list[str]:
     if any(cap.split(".", 1)[0] in NO_DL_DENOISER_MAJORS for cap in _gpu_compute_capabilities()):
         return [DL_DENOISER_OFF]
     return []
+
+
+def _is_rendered(pixels) -> bool:
+    """True when an RGB(A) capture has content: not empty and some RGB channel varies across the image."""
+    if pixels.size == 0:
+        return False
+    rgb = pixels[..., :3].reshape(-1, 3)
+    return bool((rgb.std(axis=0) > 0).any())
+
+
+def capture_rendered(app, step, get_data, *, attempts: int = CAPTURE_ATTEMPTS, frames_between: int = FRAMES_BETWEEN_CAPTURES):
+    """Capture a frame with ``step()`` + ``get_data()``; when it is blank, render more frames and capture again.
+
+    Raises the viewer's blank-image error when all ``attempts`` captures are empty or uniform.
+    """
+    for attempt in range(1, attempts + 1):
+        step()
+        pixels = get_data()
+        if _is_rendered(pixels):
+            if attempt > 1:
+                print(f"Viewer capture was blank {attempt - 1} time(s); captured on attempt {attempt} of {attempts}", flush=True)
+            return pixels
+        if attempt < attempts:
+            for _ in range(frames_between):
+                app.update()
+    raise RuntimeError(f"Viewer produced an empty or uniform image ({attempts} captures)")
 
 
 def generate_body(output: str | Path, *, names: Sequence[str] = ("aorta",), with_ct: bool = False) -> Path:
@@ -124,15 +154,14 @@ def view_usd(path: str | Path, *, headless: bool = False, frames: int = 0, scree
             product = rep.create.render_product(str(camera.GetPath()), RESOLUTION)
             rgb = rep.AnnotatorRegistry.get_annotator("rgb")
             rgb.attach(product)
-            rep.orchestrator.step(rt_subframes=8)
-            pixels = rgb.get_data()
-            if pixels.size == 0 or pixels[..., :3].std() == 0:
-                raise RuntimeError("Viewer produced an empty or uniform image")
-            screenshot = Path(screenshot)
-            screenshot.parent.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(pixels).save(screenshot)
-            rgb.detach(product)
-            product.destroy()
+            try:
+                pixels = capture_rendered(app, lambda: rep.orchestrator.step(rt_subframes=8), rgb.get_data)
+                screenshot = Path(screenshot)
+                screenshot.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(pixels).save(screenshot)
+            finally:
+                rgb.detach(product)
+                product.destroy()
         rendered = 0
         while app.is_running() and (not frames or rendered < frames):
             app.update()
