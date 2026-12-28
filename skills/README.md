@@ -37,8 +37,8 @@ Validate locally before pushing (see the
 for setup and the eval schema check):
 
 ```bash
-uv tool install --index-url https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi/simple nv-base
-uv tool install --index-url https://urm.nvidia.com/artifactory/api/pypi/nv-shared-pypi/simple skillspector
+uv tool install --index-url https://artifactory.nvidia.com/artifactory/api/pypi/nv-shared-pypi/simple nv-base
+uv tool install --index-url https://artifactory.nvidia.com/artifactory/api/pypi/nv-shared-pypi/simple skillspector
 nv-base validate skills -r cli json -o /tmp/i4h-digital-twin-nvbase \
   --catalog-path "$PWD" --no-dedup --no-llm -c
 ```
