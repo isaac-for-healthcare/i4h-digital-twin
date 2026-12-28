@@ -57,7 +57,7 @@ patient-texture = [
   "plyfile",
   "tqdm",
 ]
-dev = ["digital-twin[patient-pipeline,patient-dicom]", "Pillow>=10", "pytest>=8.0", "mypy>=1.10", "pydicom>=2.4"]
+dev = ["digital-twin[patient-pipeline,patient-dicom]", "Pillow>=10", "pytest>=8.0", "mypy>=1.10,<2.5", "pydicom>=2.4"]
 
 [project.scripts]
 patient-digital-twin = "patient_digital_twin.__main__:main"
