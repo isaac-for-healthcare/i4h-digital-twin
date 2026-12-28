@@ -152,6 +152,17 @@ def test_a_view_that_stays_blank_still_fails_after_a_bounded_number_of_captures(
     assert (frames.steps, frames.updates) == (4, 6)
 
 
+def test_the_viewer_defaults_allow_five_captures_ten_frames_apart():
+    """``view_usd`` uses the defaults: the fifth capture is still used, and a sixth is never taken."""
+    late = _Frames(*[_uniform()] * 4, _rendered())
+    assert isaac_sim._is_rendered(isaac_sim.capture_rendered(late, late.step, late.get_data))
+    assert (late.steps, late.updates) == (5, 40)
+    blank = _Frames(_uniform())
+    with pytest.raises(RuntimeError, match=r"\(5 captures\)"):
+        isaac_sim.capture_rendered(blank, blank.step, blank.get_data)
+    assert (blank.steps, blank.updates) == (5, 40)
+
+
 def test_a_solid_colour_capture_is_not_a_rendered_image():
     """The old check took the std over all channels together, so a flat red frame passed."""
     np = pytest.importorskip("numpy")
